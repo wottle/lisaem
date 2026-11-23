@@ -150,6 +150,77 @@ static const char *strip_unit(const char *spec)
   return spec;
 }
 
+
+/* ---- what the Lisa may ask the host to fetch ------------------------------ */
+
+/* The Lisa (or a disk image it boots) can name any URL.  Without a check, that makes the
+ * host fetch things only the host can reach: localhost services, LAN devices, cloud
+ * metadata addresses.  So, unless LISAEM_FUJINET_ALLOW_LOCAL=1, we refuse URLs with
+ * userinfo and URLs whose host is a literal local/private address or "localhost".
+ * Limits: a hostname that merely RESOLVES to a private address, and redirects to one,
+ * are not caught here. */
+static int octets(const char *h, int o[4])
+{
+  int n = 0;
+  const char *p = h;
+  while (n < 4)
+  {
+    char *end;
+    long v;
+    if (!isdigit((unsigned char)*p))
+      return 0;
+    v = strtol(p, &end, 10);
+    if (v > 255 || end - p > 3)
+      return 0;
+    o[n++] = (int)v;
+    p = end;
+    if (n < 4)
+    {
+      if (*p != '.')
+        return 0;
+      p++;
+    }
+  }
+  return *p == 0;
+}
+
+int fujibus_host_is_local(const char *authority)
+{
+  char h[256];
+  size_t n;
+  int o[4], i, numeric;
+
+  if (strchr(authority, '@'))
+    return 1; /* userinfo: refused outright, often used to disguise the real host */
+  if (authority[0] == '[') /* IPv6 literal: refuse the local/private/mapped ranges */
+  {
+    const char *a = authority + 1;
+    return !strncasecmp(a, "::", 2) || !strncasecmp(a, "fe8", 3) || !strncasecmp(a, "fe9", 3) ||
+           !strncasecmp(a, "fea", 3) || !strncasecmp(a, "feb", 3) || !strncasecmp(a, "fc", 2) ||
+           !strncasecmp(a, "fd", 2);
+  }
+  n = strcspn(authority, ":");
+  if (n == 0 || n >= sizeof h)
+    return 1;
+  memcpy(h, authority, n);
+  h[n] = 0;
+  while (n && h[n - 1] == '.') /* "localhost." */
+    h[--n] = 0;
+
+  if (!strcasecmp(h, "localhost") || (n > 10 && !strcasecmp(h + n - 10, ".localhost")))
+    return 1;
+  if (octets(h, o))
+    return o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224 ||
+           (o[0] == 100 && o[1] >= 64 && o[1] <= 127) || (o[0] == 169 && o[1] == 254) ||
+           (o[0] == 172 && o[1] >= 16 && o[1] <= 31) || (o[0] == 192 && o[1] == 168);
+  /* decimal ("2130706433") and hex ("0x7f000001") forms that resolvers turn into addresses */
+  numeric = 1;
+  for (i = 0; h[i]; i++)
+    if (!isdigit((unsigned char)h[i]) && h[i] != '.')
+      numeric = 0;
+  return numeric || !strncasecmp(h, "0x", 2);
+}
+
 /* Parse scheme://host[:port]/path.  Returns 1 if http/https. */
 static int parse_url(const char *url, char *host, size_t hostsz, const char **path)
 {
@@ -233,6 +304,15 @@ static int begin_http(fujibus_t *fb, const char *method, int kind)
       fb->failed = 0;
       return 0;
     }
+  }
+  if (!fb->allow_local && fujibus_host_is_local(host))
+  {
+    flog(fb, "refusing %s: local or private address (set LISAEM_FUJINET_ALLOW_LOCAL=1 to allow)", host);
+    fb->data = NULL;
+    fb->data_len = fb->pos = 0;
+    fb->status = FUJI_ST_NOCONN;
+    fb->failed = 1;
+    return 0;
   }
   fb->waiting = 1;
   fb->deferred_kind = kind;
@@ -512,6 +592,10 @@ void fujibus_init(fujibus_t *fb, const fujibus_host_t *host, void *ctx)
   fb->ctx = ctx;
   strcpy(fb->method, "GET");
   fb->baud = 9600;
+  {
+    const char *e = getenv("LISAEM_FUJINET_ALLOW_LOCAL");
+    fb->allow_local = (e && *e && strcmp(e, "0") != 0);
+  }
 }
 
 void fujibus_free(fujibus_t *fb)

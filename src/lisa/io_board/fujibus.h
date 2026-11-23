@@ -69,6 +69,7 @@ struct fujibus
   int deferred_kind; /* what to reply with when http completes: 0 none, 1 OPEN(ACK), 2 STATUS */
 
   int baud; /* last serial_baud= seen on /config; informational */
+  int allow_local; /* LISAEM_FUJINET_ALLOW_LOCAL: let the Lisa reach local/private addresses */
 };
 
 void fujibus_init(fujibus_t *fb, const fujibus_host_t *host, void *ctx);
@@ -82,6 +83,9 @@ int fujibus_tx_pop(fujibus_t *fb);
 
 /* Host finished the request begun via http_start.  status is FUJI_ST_*; data may be NULL. */
 void fujibus_http_done(fujibus_t *fb, int status, const uint8_t *data, size_t len);
+
+/* 1 if a URL authority (host[:port], maybe with userinfo) is one the host should not fetch for the Lisa. */
+int fujibus_host_is_local(const char *authority);
 
 /* Exposed for tests. */
 uint8_t fujibus_checksum(const uint8_t *buf, size_t n);
