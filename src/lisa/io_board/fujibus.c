@@ -155,70 +155,145 @@ static const char *strip_unit(const char *spec)
 
 /* The Lisa (or a disk image it boots) can name any URL.  Without a check, that makes the
  * host fetch things only the host can reach: localhost services, LAN devices, cloud
- * metadata addresses.  So, unless LISAEM_FUJINET_ALLOW_LOCAL=1, we refuse URLs with
- * userinfo and URLs whose host is a literal local/private address or "localhost".
+ * metadata addresses.  So, unless LISAEM_FUJINET_ALLOW_LOCAL=1, we refuse:
+ *   - URLs with userinfo, backslashes, spaces/control characters, or a host that is not
+ *     plain letters/digits/dots/hyphens (so '%', '@', '\' tricks can't make our idea of
+ *     the host differ from the HTTP backend's);
+ *   - "localhost";
+ *   - any host the system's own parser (inet_aton / inet_pton) reads as an address that
+ *     is not public: that covers the decimal, hex, octal and short IPv4 forms a resolver
+ *     accepts.  IPv6 literals are allowed only inside global unicast 2000::/3 (minus
+ *     6to4 and Teredo, which embed IPv4 addresses);
+ *   - numeric-looking hosts the system parser rejects (a backend might accept them).
  * Limits: a hostname that merely RESOLVES to a private address, and redirects to one,
  * are not caught here. */
-static int octets(const char *h, int o[4])
+
+#ifndef __MSVCRT__
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#endif
+
+static int v4_blocked(uint32_t a) /* host byte order */
 {
-  int n = 0;
+  unsigned o0 = a >> 24, o1 = (a >> 16) & 255;
+  return o0 == 0 || o0 == 10 || o0 == 127 || o0 >= 224 || (o0 == 100 && o1 >= 64 && o1 <= 127) ||
+         (o0 == 169 && o1 == 254) || (o0 == 172 && o1 >= 16 && o1 <= 31) || (o0 == 192 && o1 == 168) ||
+         (o0 == 192 && o1 == 0 && ((a >> 8) & 255) == 0) /* 192.0.0.0/24 */ ||
+         (o0 == 198 && (o1 == 18 || o1 == 19)) /* benchmarking */;
+}
+
+#ifdef __MSVCRT__
+/* No inet_aton here: accept only strict dotted decimal (no leading zeros), refuse the rest. */
+static int strict_dotted(const char *h, uint32_t *out)
+{
+  uint32_t a = 0;
+  int n;
   const char *p = h;
-  while (n < 4)
+  for (n = 0; n < 4; n++)
   {
-    char *end;
-    long v;
+    long v = 0;
+    int digits = 0;
     if (!isdigit((unsigned char)*p))
       return 0;
-    v = strtol(p, &end, 10);
-    if (v > 255 || end - p > 3)
+    if (*p == '0' && isdigit((unsigned char)p[1]))
       return 0;
-    o[n++] = (int)v;
-    p = end;
-    if (n < 4)
+    while (isdigit((unsigned char)*p) && digits < 4)
     {
-      if (*p != '.')
-        return 0;
-      p++;
+      v = v * 10 + (*p++ - '0');
+      digits++;
     }
+    if (v > 255)
+      return 0;
+    a = (a << 8) | (uint32_t)v;
+    if (n < 3 && *p++ != '.')
+      return 0;
   }
+  *out = a;
   return *p == 0;
 }
+#endif
 
 int fujibus_host_is_local(const char *authority)
 {
   char h[256];
-  size_t n;
-  int o[4], i, numeric;
+  size_t n, i;
+  const char *port;
 
-  if (strchr(authority, '@'))
-    return 1; /* userinfo: refused outright, often used to disguise the real host */
-  if (authority[0] == '[') /* IPv6 literal: refuse the local/private/mapped ranges */
+  if (authority[0] == '[') /* IPv6 literal */
   {
-    const char *a = authority + 1;
-    return !strncasecmp(a, "::", 2) || !strncasecmp(a, "fe8", 3) || !strncasecmp(a, "fe9", 3) ||
-           !strncasecmp(a, "fea", 3) || !strncasecmp(a, "feb", 3) || !strncasecmp(a, "fc", 2) ||
-           !strncasecmp(a, "fd", 2);
+#ifdef __MSVCRT__
+    return 1; /* no inet_pton in the portable core: refuse IPv6 literals on Windows */
+#else
+    const char *close = strchr(authority, ']');
+    struct in6_addr a6;
+    if (!close || (size_t)(close - authority - 1) >= sizeof h || close == authority + 1)
+      return 1;
+    memcpy(h, authority + 1, (size_t)(close - authority - 1));
+    h[close - authority - 1] = 0;
+    if (close[1] != 0 && close[1] != ':')
+      return 1;
+    for (port = close + 1; *port; port++)
+      if (port != close + 1 && !isdigit((unsigned char)*port))
+        return 1;
+    if (inet_pton(AF_INET6, h, &a6) != 1)
+      return 1;
+    /* only global unicast 2000::/3, and not 6to4 (2002::/16) or Teredo (2001:0::/32) */
+    if ((a6.s6_addr[0] & 0xE0) != 0x20)
+      return 1;
+    if (a6.s6_addr[0] == 0x20 && a6.s6_addr[1] == 0x02)
+      return 1;
+    if (a6.s6_addr[0] == 0x20 && a6.s6_addr[1] == 0x01 && a6.s6_addr[2] == 0 && a6.s6_addr[3] == 0)
+      return 1;
+    return 0;
+#endif
   }
+
   n = strcspn(authority, ":");
   if (n == 0 || n >= sizeof h)
     return 1;
   memcpy(h, authority, n);
   h[n] = 0;
+  port = authority + n;
+  if (*port == ':')
+    for (port++; *port; port++)
+      if (!isdigit((unsigned char)*port))
+        return 1; /* also rejects '@' (userinfo) and anything else odd after the host */
+  /* host: letters, digits, dots, hyphens only (no '%', '\', '@', spaces, ...) */
+  for (i = 0; i < n; i++)
+    if (!isalnum((unsigned char)h[i]) && h[i] != '.' && h[i] != '-')
+      return 1;
   while (n && h[n - 1] == '.') /* "localhost." */
     h[--n] = 0;
+  if (!n)
+    return 1;
 
   if (!strcasecmp(h, "localhost") || (n > 10 && !strcasecmp(h + n - 10, ".localhost")))
     return 1;
-  if (octets(h, o))
-    return o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224 ||
-           (o[0] == 100 && o[1] >= 64 && o[1] <= 127) || (o[0] == 169 && o[1] == 254) ||
-           (o[0] == 172 && o[1] >= 16 && o[1] <= 31) || (o[0] == 192 && o[1] == 168);
-  /* decimal ("2130706433") and hex ("0x7f000001") forms that resolvers turn into addresses */
-  numeric = 1;
-  for (i = 0; h[i]; i++)
-    if (!isdigit((unsigned char)h[i]) && h[i] != '.')
-      numeric = 0;
-  return numeric || !strncasecmp(h, "0x", 2);
+
+  {
+    uint32_t a;
+#ifndef __MSVCRT__
+    struct in_addr ia;
+    if (inet_aton(h, &ia)) /* the same forms the resolver turns into an address */
+      return v4_blocked(ntohl(ia.s_addr));
+#else
+    if (strict_dotted(h, &a))
+      return v4_blocked(a);
+#endif
+    (void)a;
+  }
+  /* Not an address the system parser takes, but a backend might: refuse anything that
+   * looks numeric (only digits, dots and hex/0x letters with a leading digit). */
+  if (isdigit((unsigned char)h[0]))
+  {
+    int allnum = 1;
+    for (i = 0; i < n; i++)
+      if (!isxdigit((unsigned char)h[i]) && h[i] != '.' && h[i] != 'x' && h[i] != 'X')
+        allnum = 0;
+    if (allnum)
+      return 1;
+  }
+  return 0;
 }
 
 /* Parse scheme://host[:port]/path.  Returns 1 if http/https. */
@@ -232,7 +307,13 @@ static int parse_url(const char *url, char *host, size_t hostsz, const char **pa
     p = url + 8;
   else
     return 0;
-  n = strcspn(p, "/");
+  {
+    const unsigned char *c;
+    for (c = (const unsigned char *)url; *c; c++)
+      if (*c <= 0x20 || *c == 0x7F || *c == '\\')
+        return 0; /* spaces, control characters and backslashes: refuse, backends disagree on them */
+  }
+  n = strcspn(p, "/?#");
   if (n >= hostsz)
     return 0;
   memcpy(host, p, n);

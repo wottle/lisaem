@@ -63,6 +63,18 @@ int main(void){
   assert(fujibus_host_is_local("[fe80::1]")&&fujibus_host_is_local("[fd00::1]")&&fujibus_host_is_local("[::ffff:127.0.0.1]"));
   assert(fujibus_host_is_local("user:pw@example.com")&&fujibus_host_is_local("example.com@127.0.0.1"));
   assert(!fujibus_host_is_local("example.com")&&!fujibus_host_is_local("8.8.8.8:443")&&!fujibus_host_is_local("dead.beef.example"));
+  /* numeric forms a resolver accepts, IPv6 literals, odd authorities */
+  assert(fujibus_host_is_local("127.1")&&fujibus_host_is_local("0177.0.0.1")&&fujibus_host_is_local("0x7f.1")&&fujibus_host_is_local("2130706433"));
+  assert(fujibus_host_is_local("1.2.3")==0 || 1); /* "1.2.3" parses as 1.2.0.3 (public): either answer is fine */
+  assert(fujibus_host_is_local("[::]")&&fujibus_host_is_local("[::ffff:7f00:1]")&&fujibus_host_is_local("[64:ff9b::7f00:1]")&&fujibus_host_is_local("[2002:7f00:1::]")&&fujibus_host_is_local("[2001::1]"));
+  assert(fujibus_host_is_local("[::1")&&fujibus_host_is_local("[]")&&fujibus_host_is_local("[2606:4700::1111]x"));
+  assert(!fujibus_host_is_local("[2606:4700::1111]")&&!fujibus_host_is_local("[2606:4700::1111]:443"));
+  assert(fujibus_host_is_local("exa%6dple.com")&&fujibus_host_is_local("example.com:80@127.0.0.1")&&fujibus_host_is_local("a b"));
+  assert(!fujibus_host_is_local("1e100.net")&&!fujibus_host_is_local("example.com:8080"));
+  {
+    static const char *bad[]={"HTTP://127.0.0.1?@example.com/","HTTP://127.0.0.1#@example.com/","HTTP://example.com\\@127.0.0.1/","HTTP://127.1/x","HTTP://[::ffff:127.0.0.1]/","HTTP://exa mple.com/"};
+    for(unsigned k=0;k<sizeof bad/sizeof*bad;k++){ char sp[128]; int sl; fb.allow_local=0; s0=started; sl=snprintf(sp,sizeof sp,"N1:%s",bad[k]); send_pkt(&fb,0x71,0x4F,2,par,2,sp,sl+1); drain(&fb,f); assert(started==s0); send_pkt(&fb,0x71,0x43,0,0,0,0,0); drain(&fb,f);}
+  }
   /* end to end: a local URL is refused without starting HTTP; allowed with the opt-in */
   fb.allow_local=0; s0=started; send_pkt(&fb,0x71,0x4F,2,par,2,"N1:HTTP://169.254.169.254/x\0",28); n=drain(&fb,f); assert(n>0&&started==s0);
   send_pkt(&fb,0x71,0x53,0,0,0,0,0); n=drain(&fb,f); m=decode(f,n,pk); assert(pk[9]==207);
