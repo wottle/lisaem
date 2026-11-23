@@ -24,4 +24,5 @@
    export CPPFLAGS="$WXCONFIGCPPFLAGS $CPPFLAGS "
    export CXXFLAGS="$WXCONFIGCXXFLAGS $CXXFLAGS  $(wx-config --version | sed -e 's/\.//g' -e 's/^/-DWXVER=/g' )"
 
-   export LIBS="$LIBS $(wx-config --libs) $LIBS "
+   # "net" is needed for wxWebRequest (FujiNet serial backend); a monolithic wx already contains it
+   export LIBS="$LIBS $(wx-config --libs) $(wx-config --libs net) $LIBS "

@@ -9896,6 +9896,7 @@ void connect_device_to_via(int v, wxString device, wxString *file, wxString prof
 extern "C" void disconnect_serial(int port);
 extern "C" void init_pty_serial_port(int port, char *desired_pty_port_symlink_name);
 extern "C" void init_shell_serial_port(int port);
+extern "C" void init_fujinet_serial_port(int port);
 extern "C" void init_tty_serial_port(int port, char *config);
 
 extern "C" void init_terminal_serial_port(int port);
@@ -9966,6 +9967,15 @@ extern "C" void connect_device_to_serial(int port, FILE **scc_port_F, uint8 *ser
       {
         *serial = SCC_PIPE;
       }
+      return;
+    }
+
+    if (setting->IsSameAs(_T("FujiNet"), false))
+    {
+      // Emulated RS-232 FujiNet: the host's network serves the Lisa's web requests. See z8530-fujinet.c
+      *scc_port_F = NULL;
+      *serial = SCC_FUJINET;
+      init_fujinet_serial_port(port);
       return;
     }
 

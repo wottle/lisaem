@@ -45,6 +45,7 @@
 #define SCC_TTY 22      // physical serial port
 #define SCC_TERMINAL 23 // terminal window
 #define SCC_SHELL 24    // shell
+#define SCC_FUJINET 25  // emulated RS-232 FujiNet (see z8530-fujinet.c)
 
 #define SCC_BUFFER_SIZE 2
 
