@@ -50,7 +50,9 @@ typedef struct
  * Commands (the Lisa speaks first, one reply each, ACK or NAK as on the other devices):
  *   'M' MOUNT   payload "<format>\0<sha256 hex or empty>\0<https url>\0"
  *               ACK + 1 byte FUJI_MOUNT_*.  Only started (0) means a download is under way.
- *   'E' EJECT   ACK + 1 byte FUJI_EJECT_*.
+ *   'E' EJECT   ACK + 1 byte FUJI_EJECT_*.  OK means "eject requested": in LisaEm that is the eject-button
+ *               interrupt, and the Lisa OS unclamps the disk a moment later, so poll STATUS until
+ *               disk_in_drive is 0 before sending MOUNT.
  *   'S' STATUS  ACK + [state, error, disk_in_drive, name_len, size(4, little endian), name...]
  *               name and size describe the mounted image.
  * The download goes through the host's http_start (so N: and M: share one HTTP slot), is
