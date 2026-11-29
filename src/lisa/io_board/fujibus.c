@@ -166,7 +166,8 @@ static const char *strip_unit(const char *spec)
  *     6to4 and Teredo, which embed IPv4 addresses);
  *   - numeric-looking hosts the system parser rejects (a backend might accept them).
  * Limits: a hostname that merely RESOLVES to a private address, and redirects to one,
- * are not caught here. */
+ * are not caught here. The host's HTTP layer re-checks every redirect target and every
+ * address a name resolves to (src/host/wxui/fujinet_http.cpp; not on Windows). */
 
 #ifndef __MSVCRT__
 #include <arpa/inet.h>
