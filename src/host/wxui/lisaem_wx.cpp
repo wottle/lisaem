@@ -10324,6 +10324,7 @@ void connect_device_to_via(int v, wxString device, wxString *file, wxString prof
 extern "C" void disconnect_serial(int port);
 extern "C" void init_pty_serial_port(int port, char *desired_pty_port_symlink_name);
 extern "C" void init_shell_serial_port(int port);
+extern "C" void init_fujinet_serial_port(int port);
 extern "C" void init_tty_serial_port(int port, char *config);
 
 extern "C" void init_terminal_serial_port(int port);
@@ -10394,6 +10395,15 @@ extern "C" void connect_device_to_serial(int port, FILE **scc_port_F, uint8 *ser
       {
         *serial = SCC_PIPE;
       }
+      return;
+    }
+
+    if (setting->IsSameAs(_T("FujiNet"), false))
+    {
+      // Emulated RS-232 FujiNet: the host's network serves the Lisa's web requests. See z8530-fujinet.c
+      *scc_port_F = NULL;
+      *serial = SCC_FUJINET;
+      init_fujinet_serial_port(port);
       return;
     }
 
@@ -11551,4 +11561,69 @@ char *get_welcome_fortune(void)
 {
     static char *fubar = "Welcome to LisaEm!";
     return fubar;
+}
+
+
+// ---- FujiNet M: (media) device: download-and-mount support (see src/lisa/io_board/fujibus.c) ----
+// The drive used is the one "Insert Diskette" uses: the upper one in Lisa 1 mode, else the only one.
+
+extern "C" void floppy_eject_button_pressed(uint8 on_upper_floppy_drive);
+#define FUJI_MEDIA_KEEP 20 // images kept in the cache folder
+
+static bool fuji_media_upper(void) { return lisa_one_mode ? true : false; }
+
+extern "C" int fujinet_host_floppy_present(void)
+{
+  return (fuji_media_upper() ? is_upper_floppy_currently_inserted() : is_lower_floppy_currently_inserted()) ? 1 : 0;
+}
+
+// Save the image in the cache folder and insert it. 0 = inserted.
+extern "C" int fujinet_host_floppy_insert(const uint8_t *data, size_t len, const char *name)
+{
+  if (!my_lisaframe || my_lisaframe->running == emulation_off || !data || !len || !name || !*name)
+    return 1;
+  if (fujinet_host_floppy_present())
+    return 1;
+
+  // On Linux the user data dir is ~/.lisaem, which is LisaEm's config FILE: use a sibling folder then.
+  wxString media_base = wxStandardPaths::Get().GetUserDataDir();
+  if (wxFileName::FileExists(media_base))
+    media_base += _T("-fujinet");
+  wxFileName dir(media_base, wxEmptyString);
+  dir.AppendDir(_T("fujinet-media"));
+  if (!dir.DirExists() && !wxFileName::Mkdir(dir.GetPath(), 0700, wxPATH_MKDIR_FULL))
+    return 1;
+
+  wxString full = dir.GetPath() + wxFileName::GetPathSeparator() + wxString::FromUTF8(name);
+  {
+    wxFile f;
+    if (!f.Create(full, true, wxS_IRUSR | wxS_IWUSR) || f.Write(data, len) != len)
+      return 1;
+  }
+
+  // keep only the newest FUJI_MEDIA_KEEP images
+  wxArrayString files;
+  wxDir::GetAllFiles(dir.GetPath(), &files, _T("*.dc42"), wxDIR_FILES);
+  while ((int)files.GetCount() > FUJI_MEDIA_KEEP)
+  {
+    size_t oldest = 0;
+    for (size_t i = 1; i < files.GetCount(); i++)
+      if (wxFileName(files[i]).GetModificationTime() < wxFileName(files[oldest]).GetModificationTime())
+        oldest = i;
+    if (files[oldest] != full)
+      wxRemoveFile(files[oldest]);
+    files.RemoveAt(oldest);
+  }
+
+  my_lisaframe->insert_floppy_anim(full, fuji_media_upper());
+  return fujinet_host_floppy_present() ? 0 : 1;
+}
+
+// Same as clicking the drive: the eject interrupt goes to the Lisa OS, which unclamps the disk.
+extern "C" int fujinet_host_floppy_eject(void)
+{
+  if (!my_lisaframe || my_lisaframe->running == emulation_off || !fujinet_host_floppy_present())
+    return 1;
+  floppy_eject_button_pressed(fuji_media_upper() ? 1 : 0);
+  return 0;
 }

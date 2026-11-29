@@ -186,9 +186,11 @@ LisaConfigFrame::LisaConfigFrame(const wxString &title, LisaConfig *lisaconfig)
     serportopts[7] = _T("Shell");
     serportopts[8] = _T("Serial");
     serportopts[9] = _T("PseudoTTY");
-    serialopts = 10;
+    serportopts[10] = _T("FujiNet");
+    serialopts = 11;
 #else
-    serialopts = 7;
+    serportopts[7] = _T("FujiNet");
+    serialopts = 8;
 #endif
 
     slotcard[0] = _T("Dual Parallel");

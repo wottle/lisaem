@@ -258,6 +258,12 @@ uint32 get_baud_rate(unsigned int port);
 void set_baud_rate(int port, uint32 baud);
 
 // TelnetD works on every platform (Winsock on Windows).
+// FujiNet backend (z8530-fujinet.c) has no OS-specific dependencies, so it is available everywhere
+extern char read_serial_port_fujinet(unsigned int port);
+extern void write_serial_port_fujinet(unsigned int port, char c);
+extern int fujinet_poll_byte(unsigned int port);
+
+
 extern char read_serial_port_telnetd(unsigned int port);
 extern void write_serial_port_telnetd(unsigned int port, char c);
 extern int poll_telnet_serial_read(int portnum);
@@ -587,6 +593,26 @@ void read_port_if_ready_telnetd(unsigned int port)
   }
 }
 
+// Unlike the telnetd reader, this keeps the byte as an int: FujiBus replies carry 0xFF (-1 as a char) as data.
+void read_port_if_ready_fujinet(unsigned int port)
+{
+  if (fliflo_buff_is_full(&SCC_READ[port]))
+    return;
+  if (port == 0 && waiting_for_lisa_to_read_port_b)
+    return;
+  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+    return;
+  int data = fujinet_poll_byte(port);
+  if (data >= 0)
+  {
+    if (port == 0)
+      waiting_for_lisa_to_read_port_b = 1;
+    fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
+    RX_CHAR_AVAILABLE(port);
+    DEBUG_LOG(0, "FujiNet byte %02x to scc port:%d", data, port);
+  }
+}
+
 // can't allow actual scc connection to a live device such as pty which might send output
 // as that will cause BOOT ROM error 56 for the I/O card as input comes in, so we need to
 // do it twice. (Not necessary for to ROMless boot though)
@@ -710,6 +736,11 @@ void initialize_scc(int actual)
       scc_fn[port].write_serial_port = write_serial_port_loopbackplug;
       scc_fn[port].set_dtr = set_dtr_loopbackplug;
       scc_fn[port].set_rts = set_rts_loopbackplug;
+      break;
+    case SCC_FUJINET:
+      scc_fn[port].read_serial_port = read_serial_port_fujinet;
+      scc_fn[port].write_serial_port = write_serial_port_fujinet;
+      scc_fn[port].read_port_if_ready = read_port_if_ready_fujinet;
       break;
     case SCC_TELNETD:
       scc_fn[port].read_serial_port = read_serial_port_telnetd;

@@ -553,6 +553,8 @@ export  PHASE1LIST="\
         src/lisa/io_board/z8530-pty       \
         src/lisa/io_board/z8530-tty       \
         src/lisa/io_board/z8530-shell     \
+        src/lisa/io_board/fujibus         \
+        src/lisa/io_board/z8530-fujinet   \
         src/lisa/io_board/via6522         \
         src/lib/musashi/m68kcpu           \
         src/lib/musashi/m68kops           \
@@ -577,6 +579,7 @@ export  PHASE2LIST="\
         src/host/wxui/LisaSkin:src/host/wxui/include/LisaSkin.h \
         src/lisa/crt/hqx/hq3x-3x:src/lisa/crt/hqx/include/common.h:src/lisa/crt/hqx/include/hqx.h \
         src/printer/imagewriter/imagewriter-wx:./src/printer/imagewriter/include/imagewriter-wx.h \
+        src/host/wxui/fujinet_http \
         src/host/wxui/z8530-terminal"
 # change ^- hq3x vs hq3x-3x here as needed as well as the #define
 

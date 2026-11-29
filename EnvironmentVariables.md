@@ -16,6 +16,7 @@ guest. All are off unless set.
 | `LISAEM_FLOPPY_AT=<seconds>,<image>` | Once, that many seconds after start, inserts the DC42 image in the floppy drive, as the menu's insert command does. Unlike `-f`, it does not restart from the floppy. |
 | `LISAEM_RAM_DUMP=<file>` | When `<file>.req` exists (checked about once a second), logical `$000000`-`$1FFFFF` as seen through MMU context 1 is saved to `<file>` and `<file>.req` is removed, so a script can read memory when it chooses. The PC, D0-D7, A0-A7 and both VIAs' IFR and IER are logged to stderr with it. |
 | `LISAEM_ADDRERR_DUMP=<file>` | At the first 68000 address error, the same 2 MB is saved to `<file>` before the guest's error handling runs, and the faulting access, PC, context, registers and SR are logged to stderr. |
+| `LISAEM_FUJINET_ALLOW_LOCAL=1` | A Lisa serial port set to FujiNet may fetch URLs on `localhost`, LAN and other private addresses. Off by default, so a Lisa program cannot probe the host's own services or network. URLs with a user name or password are always refused. Names that merely resolve to a private address, and redirects to one, are not checked. |
 
 Times are host time, counted from when LisaEm starts.
 
