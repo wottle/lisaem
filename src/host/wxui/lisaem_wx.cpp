@@ -9970,6 +9970,19 @@ extern "C" void connect_device_to_serial(int port, FILE **scc_port_F, uint8 *ser
       return;
     }
 
+#ifndef __MSVCRT__
+    if (setting->IsSameAs(_T("FujiNet + PseudoTTY"), false))
+    {
+      // Both on one port: Lisa programs' FujiNet and the Workshop console (which only moves to Serial B). FujiBus
+      // frames go to the FujiNet, everything else to the pty named by the setting. See z8530-fujinet.c
+      *scc_port_F = NULL;
+      *serial = SCC_FUJINET_PTY;
+      init_fujinet_serial_port(port);
+      init_pty_serial_port(port, cstr_param);
+      return;
+    }
+#endif
+
     if (setting->IsSameAs(_T("FujiNet"), false))
     {
       // Emulated RS-232 FujiNet: the host's network serves the Lisa's web requests. See z8530-fujinet.c

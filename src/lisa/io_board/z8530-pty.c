@@ -312,11 +312,17 @@ int write_serial_port_pty(int port, uint8 data)
   // kernel says the fd is writable again, then write. This stalls the
   // emulator loop while the host side catches up, but guarantees nothing
   // written by the Lisa is ever lost.
+  static int failing[2]; // one message per run of failures, not one per byte (nothing reads the pty yet)
   for (;;)
   {
     ssize_t n = write(fd[port], &data, 1);
     if (n == 1)
     {
+      if (port >= 0 && port < 2 && failing[port])
+      {
+        fprintf(stdout, "Serial port %d: writing works again (after %d lost bytes)\n", port, failing[port]);
+        failing[port] = 0;
+      }
       return 1;
     }
 
@@ -331,8 +337,10 @@ int write_serial_port_pty(int port, uint8 data)
       continue;
     }
 
-    // A real error (not just "try again later").
-    fprintf(stdout, "Got %zd error writing to serial port %d (errno %d)\n", n, port, errno);
+    // A real error (not just "try again later"): usually EIO, nothing has the pty open
+    if (!(port >= 0 && port < 2) || failing[port]++ == 0)
+      fprintf(stdout, "Got %zd error writing to serial port %d (errno %d)%s\n", n, port, errno,
+              errno == EIO ? ": nothing has the pseudo-tty open; output is dropped until something does" : "");
     return n;
   }
 }

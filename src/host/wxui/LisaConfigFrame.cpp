@@ -173,6 +173,10 @@ LisaConfigFrame::LisaConfigFrame(const wxString &title, LisaConfig *lisaconfig)
 
     nothingonly[0] = _T("Nothing");
     nothingonly[1] = _T("Loopback");
+    // Serial A stays Nothing / Loopback: as a PseudoTTY or FujiNet the Lisa hung on its first send (2026-11-30;
+    // the SCC's channel A transmit path looks unfinished). For a FujiNet and the Workshop console at once, Serial B
+    // has "FujiNet + PseudoTTY" instead.
+    serialaopts = 2;
 
     serportopts[0] = _T("Nothing");
     serportopts[1] = _T("Loopback");
@@ -187,7 +191,8 @@ LisaConfigFrame::LisaConfigFrame(const wxString &title, LisaConfig *lisaconfig)
     serportopts[8] = _T("Serial");
     serportopts[9] = _T("PseudoTTY");
     serportopts[10] = _T("FujiNet");
-    serialopts = 11;
+    serportopts[11] = _T("FujiNet + PseudoTTY");   // Serial B: Lisa programs' FujiNet and the Workshop console at once
+    serialopts = 12;
 #else
     serportopts[6] = _T("FujiNet");
     serialopts = 7;
@@ -630,7 +635,11 @@ void LisaConfigFrame::ApplyChanges()
         (a_is_loopback ? serialabox : serialbbox)->SetSelection(0);
     }
 
+#ifndef ALLOWSERIALA
+    my_lisaconfig->serial1_setting = nothingonly[serialabox->GetSelection()];
+#else
     my_lisaconfig->serial1_setting = serportopts[serialabox->GetSelection()];
+#endif
     my_lisaconfig->serial2_setting = serportopts[serialbbox->GetSelection()];
     my_lisaconfig->serial1_param = serialaparam->GetValue();
     my_lisaconfig->serial2_param = serialbparam->GetValue();
@@ -646,7 +655,8 @@ void LisaConfigFrame::ApplyChanges()
         if (confirm.ShowModal() != wxID_YES)
             return; // Stop if user chooses No
     }
-    if (my_lisaconfig->serial2_param.IsEmpty() && my_lisaconfig->serial2_setting.IsSameAs(_T("PseudoTTY"), false))
+    if (my_lisaconfig->serial2_param.IsEmpty() && (my_lisaconfig->serial2_setting.IsSameAs(_T("PseudoTTY"), false) ||
+                                                   my_lisaconfig->serial2_setting.IsSameAs(_T("FujiNet + PseudoTTY"), false)))
     {
         wxMessageDialog confirm(this,
                                 _T("The Pseudo TTY port alias for Serial Port B is empty. A port will still be opened, "
@@ -1048,11 +1058,13 @@ wxPanel *LisaConfigFrame::CreatePortsConfigPage(wxNotebook *parent)
         wxBoxSizer *r1 = new wxBoxSizer(wxHORIZONTAL);
         r1->Add(new wxStaticText(panel, wxID_ANY, _T("Port:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, B);
 #ifndef ALLOWSERIALA
-        // Serial A is limited to Nothing / Loopback (the LisaTest loopback adapter).
-        // nothingonly[0..1] mirror serportopts[0..1], so ApplyChanges' serportopts[]
-        // lookup and the loopback sync (which selects index 1) both stay correct.
-        serialabox = new wxChoice(panel, ID_SERIAL_A, wxDefaultPosition, wxDefaultSize, 2, nothingonly);
-        serialabox->SetSelection(my_lisaconfig->serial1_setting.IsSameAs(_T("Loopback"), false) ? 1 : 0);
+        // Serial A is limited to Nothing / Loopback (the LisaTest loopback adapter). Index 0 and 1 mirror serportopts[0..1], so the
+        // loopback sync (which selects index 1) stays correct; ApplyChanges reads the name from nothingonly[].
+        serialabox = new wxChoice(panel, ID_SERIAL_A, wxDefaultPosition, wxDefaultSize, serialaopts, nothingonly);
+        serialabox->SetSelection(0);
+        for (i = 0; i < serialaopts; i++)
+            if (my_lisaconfig->serial1_setting.IsSameAs(nothingonly[i], false))
+                serialabox->SetSelection(i);
 #else
         serialabox = new wxChoice(panel, ID_SERIAL_A, wxDefaultPosition, wxDefaultSize, serialopts, serportopts);
         for (i = 0; i < serialopts; i++)
