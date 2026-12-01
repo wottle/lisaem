@@ -117,7 +117,8 @@ public:
     wxString pportopts[4];  // common to all parallel ports; the 4th, EtherBox, only on dual parallel card ports
     wxString wpportopts[3]; // Widget on Lisa 2/10
 
-    wxString nothingonly[2];
+    wxString nothingonly[4];   // Serial A's choices: Nothing, Loopback, (not on Windows) PseudoTTY, FujiNet
+    int serialaopts;
     wxString serportopts[12];
     int serialopts;
 

@@ -103,14 +103,16 @@ int irq_on_next_rx_char[2];
 
 #define IMSK (reg68k_sr.sr_struct.i0 | (reg68k_sr.sr_struct.i1 << 1) | (reg68k_sr.sr_struct.i2 << 2))
 
-// We throttle receiving data on port B (port 0) in attempt to work around a forever bug in the SCC code,
+// We throttle receiving data on port B (port 0), and on port A (port 1) when it is a PseudoTTY or a FujiNet (the
+// LisaEm FujiNet fork offers both there: the FujiNet on Serial A leaves Serial B, the only port the Workshop moves
+// its console to, free for development), in attempt to work around a forever bug in the SCC code,
 // where the Lisa software (e.g. a Terminal app) often hangs when receiving a large amount of data from the host.
 // The throttling has two steps for each byte received on port B:
 // 1) we wait for the Lisa to "consume" each received byte on port B, and
 // 2) once the Lisa has consumed a byte, we also wait SCC_MIN_CYCLES_BETWEEN_READS number of clocks before reading the next byte from the sender.
-// Note: We don't throttle receiving data on port A (port 1).
-static uint8 waiting_for_lisa_to_read_port_b = 0;        // Set to 1 when we have received a byte on port B and are waiting for the Lisa to read it. Cleared when the Lisa reads the byte.
-static XTIMER port_b_last_lisa_read_clock_timestamp = 0; // The cpu68k_clocks at the time when Lisa consumed a byte.
+static uint8 throttled[2] = {1, 0};                        // port B always; port A only as a PseudoTTY (set below)
+static uint8 waiting_for_lisa_to_read[2] = {0, 0};        // Set to 1 when we have received a byte on that port and are waiting for the Lisa to read it. Cleared when the Lisa reads the byte.
+static XTIMER last_lisa_read_clock_timestamp[2] = {0, 0}; // The cpu68k_clocks at the time when Lisa consumed a byte.
 // Longer delays improve the reliability of receiving data, but make the transfer slower.  
 // 1000000 seems to be a good compromise.  It equals to just 5 bytes transferred per second at 5MHz, but who runs LisaEm at that speed?
 #define SCC_MIN_CYCLES_BETWEEN_READS 1000000
@@ -472,17 +474,14 @@ void read_port_if_ready_shell(unsigned int port)
 {
   if (fliflo_buff_is_full(&SCC_READ[port]))
     return;
-  if (port == 0 && waiting_for_lisa_to_read_port_b)
+  if (throttled[port] && waiting_for_lisa_to_read[port])
     return;
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   char data = read_serial_port_shell(port);
   if (data != -1)
   {
-    if (port == 0)
-    {
-      waiting_for_lisa_to_read_port_b = 1;
-    }
+    waiting_for_lisa_to_read[port] = 1;
     // ALERT_LOG(0,"---vvv---------------------------------------------------------------------------------------------------------------");
     // fliflo_dump(stderr,&SCC_READ[0],"BEFORE get from queue");
     fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
@@ -501,17 +500,14 @@ void read_port_if_ready_pty(unsigned int port)
 {
   if (fliflo_buff_is_full(&SCC_READ[port]))
     return;
-  if (port == 0 && waiting_for_lisa_to_read_port_b)
+  if (throttled[port] && waiting_for_lisa_to_read[port])
     return;
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   char data = read_serial_port_pty(port);
   if (data != -1)
   {
-    if (port == 0)
-    {
-      waiting_for_lisa_to_read_port_b = 1;
-    }
+    waiting_for_lisa_to_read[port] = 1;
     // ALERT_LOG(0,"---vvv---------------------------------------------------------------------------------------------------------------");
     // fliflo_dump(stderr,&SCC_READ[0],"BEFORE get from queue");
     fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
@@ -529,9 +525,9 @@ void read_port_if_ready_terminal(unsigned int port)
 {
   if (fliflo_buff_is_full(&SCC_READ[port]))
     return;
-  if (port == 0 && waiting_for_lisa_to_read_port_b)
+  if (throttled[port] && waiting_for_lisa_to_read[port])
     return;
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   if (fliflo_buff_has_data(&SCC_READ[port]))
     RX_CHAR_AVAILABLE(port);
@@ -541,17 +537,14 @@ void read_port_if_ready_tty(unsigned int port)
 {
   if (fliflo_buff_is_full(&SCC_READ[port]))
     return;
-  if (port == 0 && waiting_for_lisa_to_read_port_b)
+  if (throttled[port] && waiting_for_lisa_to_read[port])
     return;
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   char data = read_serial_port_tty(port);
   if (data != -1)
   {
-    if (port == 0)
-    {
-      waiting_for_lisa_to_read_port_b = 1;
-    }
+    waiting_for_lisa_to_read[port] = 1;
     fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
     RX_CHAR_AVAILABLE(port);
     ALERT_LOG(0, "Received 0x%02x (%d) %c from scc port:%d (mask:%02x) serial_b fliflo size is:%d",
@@ -565,22 +558,19 @@ void read_port_if_ready_tty(unsigned int port)
 
 void read_port_if_ready_telnetd(unsigned int port)
 {
-  if (fliflo_buff_is_full(&SCC_READ[port]) || (port == 0 && waiting_for_lisa_to_read_port_b))
+  if (fliflo_buff_is_full(&SCC_READ[port]) || (throttled[port] && waiting_for_lisa_to_read[port]))
   {
     check_telnet_connection(port); // no room for data, but a client may have come or gone
     return;
   }
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   // int, not char: a 0xff data byte read into a char equals -1 ("no data")
   // and was dropped.  Anything below 0 (-1 no data, -2 break) is not data.
   int data = poll_telnet_serial_read(port);
   if (data >= 0)
   {
-    if (port == 0)
-    {
-      waiting_for_lisa_to_read_port_b = 1;
-    }
+    waiting_for_lisa_to_read[port] = 1;
     fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
     RX_CHAR_AVAILABLE(port);
     DEBUG_LOG(0, "Received %02x %c from scc port:%d (mask:%02x) serial fliflo size is:%d",
@@ -598,20 +588,48 @@ void read_port_if_ready_fujinet(unsigned int port)
 {
   if (fliflo_buff_is_full(&SCC_READ[port]))
     return;
-  if (port == 0 && waiting_for_lisa_to_read_port_b)
+  if (throttled[port] && waiting_for_lisa_to_read[port])
     return;
-  if (port == 0 && (cpu68k_clocks - port_b_last_lisa_read_clock_timestamp < SCC_MIN_CYCLES_BETWEEN_READS))
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
     return;
   int data = fujinet_poll_byte(port);
   if (data >= 0)
   {
-    if (port == 0)
-      waiting_for_lisa_to_read_port_b = 1;
+    waiting_for_lisa_to_read[port] = 1;
     fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
     RX_CHAR_AVAILABLE(port);
     DEBUG_LOG(0, "FujiNet byte %02x to scc port:%d", data, port);
   }
 }
+
+#ifndef __MSVCRT__
+// FujiNet + PseudoTTY (SCC_FUJINET_PTY): the FujiNet's reply bytes first, the pty's input when there are none. See
+// write_serial_port_fujinet_pty in z8530-fujinet.c for the other direction.
+extern void write_serial_port_fujinet_pty(unsigned int port, char c);
+extern int fujinet_pty_trace(void);
+void read_port_if_ready_fujinet_pty(unsigned int port)
+{
+  if (fliflo_buff_is_full(&SCC_READ[port]))
+    return;
+  if (throttled[port] && waiting_for_lisa_to_read[port])
+    return;
+  if (throttled[port] && cpu68k_clocks - last_lisa_read_clock_timestamp[port] < SCC_MIN_CYCLES_BETWEEN_READS)
+    return;
+  int data = fujinet_poll_byte(port);
+  if (data < 0)
+  {
+    char c = read_serial_port_pty(port);
+    if (c == -1)
+      return;
+    data = (uint8)c;
+    if (fujinet_pty_trace())
+      fprintf(stderr, "FujiNet+PTY[%u]: pty -> Lisa %02x\n", port, data);
+  }
+  waiting_for_lisa_to_read[port] = 1;
+  fliflo_buff_add(&SCC_READ[port], (uint8)(data)&scc_bits_per_char_mask[port]);
+  RX_CHAR_AVAILABLE(port);
+}
+#endif
 
 // can't allow actual scc connection to a live device such as pty which might send output
 // as that will cause BOOT ROM error 56 for the I/O card as input comes in, so we need to
@@ -655,8 +673,8 @@ void initialize_scc(int actual)
       scc_r[0].r[i] = 0;
     }
 
-    waiting_for_lisa_to_read_port_b = 0;
-    port_b_last_lisa_read_clock_timestamp = 0;
+    waiting_for_lisa_to_read[0] = waiting_for_lisa_to_read[1] = 0;
+    last_lisa_read_clock_timestamp[0] = last_lisa_read_clock_timestamp[1] = 0;
     total_scc_received_chars = 0;
 
     // set handlers to default methods
@@ -718,6 +736,8 @@ void initialize_scc(int actual)
   ALERT_LOG(0, "serial a: %d", portkind[1]);
   ALERT_LOG(0, "serial b: %d", portkind[0]);
 
+  throttled[1] = (portkind[1] == SCC_PTY || portkind[1] == SCC_FUJINET);   // port A: as a PseudoTTY or a FujiNet, as port B
+                                                                            // always is (not the LisaTest loopback)
   for (port = 0; port < 2; port++)
     switch (portkind[port])
     {
@@ -742,6 +762,14 @@ void initialize_scc(int actual)
       scc_fn[port].write_serial_port = write_serial_port_fujinet;
       scc_fn[port].read_port_if_ready = read_port_if_ready_fujinet;
       break;
+#ifndef __MSVCRT__
+    case SCC_FUJINET_PTY:
+      scc_fn[port].read_serial_port = read_serial_port_fujinet;
+      scc_fn[port].write_serial_port = write_serial_port_fujinet_pty;
+      scc_fn[port].read_port_if_ready = read_port_if_ready_fujinet_pty;
+      scc_fn[port].set_dtr = set_dtr_pty;
+      break;
+#endif
     case SCC_TELNETD:
       scc_fn[port].read_serial_port = read_serial_port_telnetd;
       scc_fn[port].write_serial_port = write_serial_port_telnetd;
@@ -1749,11 +1777,8 @@ uint8 lisa_rb_Oxd200_sccz8530(uint32 address)
         {
           ALERT_LOG(0, "Lisa consumed %d chars so-far from the 'recieve' SCC ports.", total_scc_received_chars);
         }
-        if (port == 0)
-        {
-          waiting_for_lisa_to_read_port_b = 0; // reset this flag, since Lisa just read a char from the fliflo buffer.
-          port_b_last_lisa_read_clock_timestamp = cpu68k_clocks;
-        }
+        waiting_for_lisa_to_read[port] = 0; // reset this flag, since Lisa just read a char from the fliflo buffer.
+        last_lisa_read_clock_timestamp[port] = cpu68k_clocks;
       }
       else
       {
@@ -1822,6 +1847,10 @@ uint8 lisa_rb_Oxd200_sccz8530(uint32 address)
         read_port_if_ready_pty(0);
       if (serial_a == SCC_PTY)
         read_port_if_ready_pty(1);
+      if (serial_b == SCC_FUJINET_PTY)   // FujiNet + PseudoTTY: the console polls RR0 too (keys from the pty)
+        read_port_if_ready_fujinet_pty(0);
+      if (serial_a == SCC_FUJINET_PTY)
+        read_port_if_ready_fujinet_pty(1);
       if (serial_b == SCC_TTY)
         read_port_if_ready_tty(0);
       if (serial_a == SCC_TTY)

@@ -597,6 +597,53 @@ static void media_eject(fujibus_t *fb)
   media_reply(fb, FUJI_EJECT_OK);
 }
 
+/* Lisa Store asks the FujiNet which catalog feed to read with a GET of http://<adapter>/lisastore (the LisaNet
+ * WiFi board answers it from its web page's setting). Here the feed comes from LISAEM_LISASTORE_FEED: an https base on
+ * the internet with a plain path, at most 120 characters. Unset or invalid: not answered (the request is then refused
+ * as a local address) and Lisa Store uses its built-in default. Returns 1 if answered. */
+static int lisastore_feed(fujibus_t *fb)
+{
+  const char *e = getenv("LISAEM_LISASTORE_FEED");
+  char base[128], auth[128];
+  size_t n, a;
+  if (!e || !*e)
+    return 0;
+  n = strlen(e);
+  while (n > 8 && e[n - 1] == '/')
+    n--;
+  if (n > 120 || n < 9 || strncasecmp(e, "https://", 8) != 0)
+    goto bad;
+  memcpy(base, "https://", 8);
+  memcpy(base + 8, e + 8, n - 8);
+  base[n] = 0;
+  if (strpbrk(base, "?#\\ \t\r\n"))
+    goto bad;
+  a = strcspn(base + 8, "/");
+  if (a == 0 || a >= sizeof auth)
+    goto bad;
+  memcpy(auth, base + 8, a);
+  auth[a] = 0;
+  if (fujibus_host_is_local(auth))
+    goto bad;
+  free(fb->data);
+  fb->data_len = (size_t)snprintf(NULL, 0, "LSFEED 1\n%s\n", base);
+  fb->data = (uint8_t *)malloc(fb->data_len + 1);
+  if (!fb->data)
+  {
+    fb->data_len = 0;
+    return 0;
+  }
+  snprintf((char *)fb->data, fb->data_len + 1, "LSFEED 1\n%s\n", base);
+  fb->pos = 0;
+  fb->status = FUJI_ST_OK;
+  fb->failed = 0;
+  flog(fb, "web /lisastore: the catalog feed is %s", base);
+  return 1;
+bad:
+  flog(fb, "LISAEM_LISASTORE_FEED is not an https address on the internet with a plain path: ignored");
+  return 0;
+}
+
 static int begin_http(fujibus_t *fb, const char *method, int kind)
 {
   char host[256];
@@ -626,7 +673,10 @@ static int begin_http(fujibus_t *fb, const char *method, int kind)
       fb->status = FUJI_ST_OK;
       fb->failed = 0;
       return 0;
-    }
+    }    if (strcmp(path, "/lisastore") == 0 &&
+        ((hl == 9 && strncmp(h, "127.0.0.1", 9) == 0) || (hl == 9 && strncasecmp(h, "localhost", 9) == 0)) &&
+        lisastore_feed(fb))
+      return 0;
   }
   if (!fb->allow_local && fujibus_host_is_local(host))
   {
