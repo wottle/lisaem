@@ -870,8 +870,14 @@ void free_ipct(t_ipc_table *ipct)
   // check_ipct_counts(__FUNCTION__,__LINE__);
 
   // clear each of the IPC's in this blocks so incase we accidentally re-used them
+  // Pi: only entries that were decoded (function != NULL) need clearing. An entry whose
+  // function is NULL is already invalid and gets rebuilt before use, so skipping it is
+  // equivalent. A page that is invalidated on every store (code and data sharing a page)
+  // used to cost ~2000 stores per invalidation here and was 27% of the profile.
   for (i = 0; i < 256; i++)
   {
+    if (ipct->ipc[i].function == NULL)
+      continue;
     ipct->ipc[i].function = NULL;
     ipct->ipc[i].opcode = 0xf33f; // these two signal an unused/free/invalid IPC
     ipct->ipc[i].used = 0;
@@ -1165,7 +1171,7 @@ t_ipc_table *cpu68k_makeipclist(uint32 pc)
   mmu_trn = &mmu_trans[((pc) >> 9)];
   if (mmu_trn->readfn == bad_page)
   {
-    free(ipcs);
+    // Pi: keep the scratch array; calloc+free of 64 KB on every call dominated the profile.
     return NULL;
   }
 
@@ -1226,8 +1232,7 @@ t_ipc_table *cpu68k_makeipclist(uint32 pc)
       if (abort_opcode == 1)
       {
         DEBUG_LOG(200, "DANGER! GOT abort_opcode=1 the 2nd time!");
-        free(ipcs);
-        ipcs = NULL;
+        // Pi: keep the scratch array; calloc+free of 64 KB on every call dominated the profile.
         return NULL;
       }
     }
@@ -1236,8 +1241,7 @@ t_ipc_table *cpu68k_makeipclist(uint32 pc)
     if (!iib)
     {
       DEBUG_LOG(200, "There's no proper IIB for the possibly illegal instruction opcode %04x @ pc=%08x\n", opcode, pc);
-      free(ipcs);
-      ipcs = NULL;
+      // Pi: keep the scratch array; calloc+free of 64 KB on every call dominated the profile.
       return NULL;
     }
 
@@ -1253,8 +1257,7 @@ t_ipc_table *cpu68k_makeipclist(uint32 pc)
     cpu68k_ipc((pc), iib, ipc);
     if (abort_opcode == 1)
     {
-      free(ipcs);
-      ipcs = NULL;
+      // Pi: keep the scratch array; calloc+free of 64 KB on every call dominated the profile.
       return rettable;
     } // got MMU Exception, but return what we have.
 
@@ -1438,8 +1441,7 @@ t_ipc_table *cpu68k_makeipclist(uint32 pc)
 
   if (ipcs)
   {
-    free(ipcs);
-    ipcs = NULL;
+    // Pi: keep the scratch array; calloc+free of 64 KB on every call dominated the profile.
   }
   return rettable;
 }

@@ -966,13 +966,15 @@ GLOBAL(int, mouse_x_halfing_tolerance, 1);
 GLOBAL(int, mouse_y_halfing_tolerance, 1);
 
 // can turn these into a pointer and several arrays for various OS's.
+// Pi tuning (2026-11-27): lighter damping so the Lisa pointer catches up with the host pointer faster.
+// Original values: sample_dec2 {1, 2, 4, 16, 32, 64}; decellerate xn {1, 2, 4}, yn {1, 2, 3}.
 GLOBAL(int, anti_jitter_sample_dec1[], {64, 32, 16, 8, 4, 2, 0, 0, 0});
-GLOBAL(int, anti_jitter_sample_dec2[], {1, 2, 4, 16, 32, 64, 0, 0, 0});
+GLOBAL(int, anti_jitter_sample_dec2[], {0, 0, 0, 0, 1, 2, 0, 0, 0});
 
 GLOBAL(int, anti_jitter_decellerate_xt[], {8, 32, 64, 0});
-GLOBAL(int, anti_jitter_decellerate_xn[], {1, 2, 4, 0});
+GLOBAL(int, anti_jitter_decellerate_xn[], {0, 1, 2, 0});
 GLOBAL(int, anti_jitter_decellerate_yt[], {8, 32, 64, 0});
-GLOBAL(int, anti_jitter_decellerate_yn[], {1, 2, 3, 0});
+GLOBAL(int, anti_jitter_decellerate_yn[], {0, 1, 2, 0});
 
 // GLOBAL(int,via_port_idx_bits[],{0, 2,1, 4,3, 6,5});
 // 2, 4,3, 6,5, 8,7
