@@ -732,6 +732,7 @@ static void handle(fujibus_t *fb, const uint8_t *pkt, size_t n)
          fujibus_checksum(z, n) == pkt[4] ? "ok" : "wrong");
     return;
   }
+  flog(fb, "<- dev %02X cmd %02X desc %02X, %u bytes", dev, cmd, desc, (unsigned)n);
   npar = FIELD_BYTES[desc & 7];
   if ((size_t)(6 + npar) > n)
     return;
