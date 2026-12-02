@@ -1443,8 +1443,20 @@ void seek_mouse_event(void)
     return;
   }
 
-  for (i = 0; anti_jitter_sample_dec1[i] && ((abs(dx) + abs(dy)) < anti_jitter_sample_dec1[i] && !mouse_seek_count); i++)
-    mouse_seek_count = anti_jitter_sample_dec2[i];
+  // Direct Mouse (mouse_direct, Display menu): skip the sample-skipping and
+  // deceleration below and send the whole remaining distance (times
+  // LISAEM_MOUSE_GAIN percent, default 100) in one COPS report, clamped to
+  // the +/-127 a report can carry.
+  static int mouse_gain = -1;
+  if (mouse_gain < 0)
+  {
+    const char *g = getenv("LISAEM_MOUSE_GAIN");
+    mouse_gain = (g && atoi(g) > 0) ? atoi(g) : 100;
+  }
+
+  if (!mouse_direct)
+    for (i = 0; anti_jitter_sample_dec1[i] && ((abs(dx) + abs(dy)) < anti_jitter_sample_dec1[i] && !mouse_seek_count); i++)
+      mouse_seek_count = anti_jitter_sample_dec2[i];
 
   // 2020.09.14 I suspect this would help us here:
   // if our motion attempts have failed and mouse button is set, release it or click it already.
@@ -1486,7 +1498,18 @@ void seek_mouse_event(void)
   }
 
   // do we need to move some more?  If so move, otherwise see if there has been a click, and send that.
-  if ((dx | dy))
+  if ((dx | dy) && mouse_direct)
+  {
+    int32 sx = ((int32)dx * mouse_gain) / 100, sy = ((int32)dy * mouse_gain) / 100;
+    if (!sx && dx) sx = sgn(dx); // always make progress on the last pixel
+    if (!sy && dy) sy = sgn(dy);
+    if (sx > 127) sx = 127; else if (sx < -127) sx = -127;
+    if (sy > 127) sy = 127; else if (sy < -127) sy = -127;
+    mouse_pending = -1;
+    mouse_pending_x = (int16)sx;
+    mouse_pending_y = (int16)sy;
+  }
+  else if ((dx | dy))
   {
 
     for (i = 0; anti_jitter_decellerate_xt[i]; i++)

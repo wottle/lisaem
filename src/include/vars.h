@@ -965,6 +965,10 @@ GLOBAL(int, mouse_y_tolerance, 0);
 GLOBAL(int, mouse_x_halfing_tolerance, 1);
 GLOBAL(int, mouse_y_halfing_tolerance, 1);
 
+// Direct Mouse (Display menu): send the full distance to the host pointer in
+// each COPS report instead of the decelerating anti-jitter seek. Saved in prefs.
+GLOBAL(int, mouse_direct, 1);
+
 // can turn these into a pointer and several arrays for various OS's.
 GLOBAL(int, anti_jitter_sample_dec1[], {64, 32, 16, 8, 4, 2, 0, 0, 0});
 GLOBAL(int, anti_jitter_sample_dec2[], {1, 2, 4, 16, 32, 64, 0, 0, 0});
