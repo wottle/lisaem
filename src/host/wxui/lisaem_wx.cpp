@@ -434,6 +434,8 @@ enum
   vidmod_3y = 3,    // RePaint_2X3Y
   vidmod_aag = 4,   // RePaint_AAGray
   vidmod_hq35x = 5, // RePaint_HQ35X
+  vidmod_fill1024 = 6, // RePaint_Fill1024
+  vidmod_fitwindow = 7, // RePaint_FitWindow
   vidmod_3a = 0x3a  // RePaint_3A;  // consider adding 2x 3x or 4x HQX for this
 };
 
@@ -478,6 +480,10 @@ public:
   void Skins_Repaint_PowerPlane(wxRect &rect, DCTYPE &dc);
 
   int RePaint_HQ35X(int startx, int starty, int width, int height);
+  int RePaint_Fill1024(int startx, int starty, int width, int height);
+  int RePaint_FitWindow(int startx, int starty, int width, int height);
+  int RePaint_BoxFilter(int destW, int destH);
+  void ComputeFitWindowSize(int *outW, int *outH);
   int RePaint_AAGray(int startx, int starty, int width, int height);
   int RePaint_AntiAliased(int startx, int starty, int width, int height);
 
@@ -500,6 +506,7 @@ public:
   long mousemoved;
 
   void OnMouseMove(wxMouseEvent &event);
+  void OnSize(wxSizeEvent &event);
   void OnKeyDown(wxKeyEvent &event);
   void OnKeyUp(wxKeyEvent &event);
   void OnChar(wxKeyEvent &event);
@@ -548,6 +555,7 @@ EVT_PAINT(LisaWin::OnPaint)
 // EVT_RIGHT_UP(LisaWin::OnMouseMove)
 
 EVT_MOUSE_EVENTS(LisaWin::OnMouseMove)
+EVT_SIZE(LisaWin::OnSize)
 
 END_EVENT_TABLE()
 
@@ -644,6 +652,8 @@ enum
   ID_LISALIST2,
 
   ID_VID_HQ35X,
+  ID_VID_FILL1024,
+  ID_VID_FITWINDOW,
   ID_VID_AA,
   ID_VID_AAG,
   // ID_VID_SCALED,
@@ -839,6 +849,8 @@ public:
   void OnVideoAntiAliased(wxCommandEvent &event);
   void OnVideoAAGray(wxCommandEvent &event);
   void OnVideoHQ35X(wxCommandEvent &event);
+  void OnVideoFill1024(wxCommandEvent &event);
+  void OnVideoFitWindow(wxCommandEvent &event);
   // void OnVideoScaled(wxCommandEvent& event);
   void OnVideoDoubleY(wxCommandEvent &event);
   void OnVideoSingleY(wxCommandEvent &event);
@@ -1032,6 +1044,8 @@ EVT_MENU(wxID_PASTE, LisaEmFrame::OnPasteToKeyboard)
 EVT_MENU(ID_VID_AA, LisaEmFrame::OnVideoAntiAliased)
 EVT_MENU(ID_VID_AAG, LisaEmFrame::OnVideoAAGray)
 EVT_MENU(ID_VID_HQ35X, LisaEmFrame::OnVideoHQ35X)
+EVT_MENU(ID_VID_FILL1024, LisaEmFrame::OnVideoFill1024)
+EVT_MENU(ID_VID_FITWINDOW, LisaEmFrame::OnVideoFitWindow)
 
 EVT_MENU(ID_VID_DY, LisaEmFrame::OnVideoDoubleY)
 EVT_MENU(ID_VID_SY, LisaEmFrame::OnVideoSingleY)
@@ -1205,6 +1219,12 @@ static wxCoord screen_to_mouse[364 * 3]; // 2X,3Y mode is the largest we can do
 static wxCoord screen_to_mouse_hq3x[364 * 3];
 static int yoffset[504]; // lookup table for pointer into video display (to prevent multiplication)
 
+// Fit to Window's target height tracks the live window size and isn't bounded by
+// any fixed-ratio mode's table size, so it gets its own dynamically-sized mapping
+// instead of sharing the fixed screen_to_mouse[] above.
+static wxCoord *fitwindow_screen_to_mouse = NULL;
+static int fitwindow_screen_to_mouse_cap = 0;
+
 // sets scaling lenses for hidpi, used to translate mouse and display coordinates from physical display to Lisa
 // gets called by set_hidpi_scale(), but only used for setting the lens
 // :TODO: delete this
@@ -1302,6 +1322,40 @@ void buildscreenymap_2Y(void)
   {
     screen_to_mouse[y] = y >> 1;
     screen_y_map[y >> 1] = y;
+  }
+}
+
+void buildscreenymap_generic(int destH)
+{
+  // Maps display row -> native Lisa scanline for an arbitrary, possibly non-integer,
+  // vertical scale factor (used by the Fit-to-Window mode, where destH changes with
+  // the window size). Unlike the fixed-ratio modes, this isn't bounded by the shared
+  // screen_to_mouse[] table's size - it grows fitwindow_screen_to_mouse[] as needed,
+  // so a large (e.g. 4K/5K) window isn't artificially capped.
+  wxCoord y;
+  if (destH < 1)
+    destH = 1;
+  if (destH > 16384) // sanity cap only, not a real hardware limit
+    destH = 16384;
+
+  if (destH > fitwindow_screen_to_mouse_cap)
+  {
+    delete[] fitwindow_screen_to_mouse;
+    fitwindow_screen_to_mouse = new wxCoord[destH];
+    fitwindow_screen_to_mouse_cap = destH;
+  }
+
+  ALERT_LOG(0, "building...");
+  for (y = 0; y < 364; y++)
+    yoffset[y] = y * 90;
+
+  for (y = 0; y < destH; y++)
+  {
+    int srcy = (int)(((long)y * 364) / destH);
+    if (srcy > 363)
+      srcy = 363;
+    fitwindow_screen_to_mouse[y] = srcy;
+    screen_y_map[srcy] = y;
   }
 }
 
@@ -1454,6 +1508,17 @@ void LisaWin::SetVideoMode(int mode)
     if (mode != 0x3a)
       lisa_ui_video_mode = mode;
 
+    // Fit to Window deliberately sizes the drawn bitmap to exactly match this
+    // window's own size every repaint - with scrollbars enabled, that's exactly the
+    // condition that can trigger a scrollbar-visibility feedback loop (a scrollbar
+    // appearing shrinks the available area, which changes the next computed size,
+    // which can then remove the scrollbar again, repeating indefinitely and leaving
+    // GetSize() reporting a value that doesn't quite match what actually got drawn).
+    // Scrolling doesn't make sense for a mode whose entire point is to always fill
+    // the window anyway, so just disable scrollbars outright while it's active.
+    ShowScrollbars(mode == vidmod_fitwindow ? wxSHOW_SB_NEVER : wxSHOW_SB_DEFAULT,
+                   mode == vidmod_fitwindow ? wxSHOW_SB_NEVER : wxSHOW_SB_DEFAULT);
+
     update_menu_checkmarks();
 
     delete my_lisabitmap;
@@ -1508,6 +1573,37 @@ void LisaWin::SetVideoMode(int mode)
       o_effective_lisa_vid_size_y = _H(364 * 2);
       RePainter = &LisaWin::RePaint_DoubleY;
       break;
+
+    case vidmod_fill1024:
+      buildscreenymap_2Y();
+      skin.screen_origin_x = 0;
+      skin.screen_origin_y = 0;
+      effective_lisa_vid_size_x = _H(1024);
+      effective_lisa_vid_size_y = _H(364 * 2);
+      o_effective_lisa_vid_size_x = _H(1024);
+      o_effective_lisa_vid_size_y = _H(364 * 2);
+      RePainter = &LisaWin::RePaint_Fill1024;
+      break;
+
+    case vidmod_fitwindow:
+    {
+      int fw, fh;
+      // Fit to Window already computes the exact pixel size to fill the window, so
+      // any separate zoom % on top of that would force a second resample pass
+      // (wx's own DC-level scaling) on top of the box filter's - locking to 100%
+      // keeps this mode a single resampling pass, drawn at the true physical size.
+      hidpi_scale = 1.0;
+      ComputeFitWindowSize(&fw, &fh);
+      buildscreenymap_generic(fh);
+      skin.screen_origin_x = 0;
+      skin.screen_origin_y = 0;
+      effective_lisa_vid_size_x = _H(fw);
+      effective_lisa_vid_size_y = _H(fh);
+      o_effective_lisa_vid_size_x = _H(fw);
+      o_effective_lisa_vid_size_y = _H(fh);
+      RePainter = &LisaWin::RePaint_FitWindow;
+    }
+    break;
 
     case vidmod_raw:
       buildscreenymap_raw();
@@ -2773,6 +2869,30 @@ void LisaEmFrame::OnVideoHQ35X(wxCommandEvent& WXUNUSED(event))
       } // even still too small, go raw bits mode.
     }
     my_lisawin->SetVideoMode(vidmod_hq35x);
+}
+
+void LisaEmFrame::OnVideoFill1024(wxCommandEvent& WXUNUSED(event))
+{
+    if (skins_on)
+    {
+      if (yesnomessagebox("This mode does not work with the Lisa Skin.  Shut off the skin?",
+                          "Remove Skin?") == 0)
+        return;
+    }
+    turn_skins_off();
+    my_lisawin->SetVideoMode(vidmod_fill1024);
+}
+
+void LisaEmFrame::OnVideoFitWindow(wxCommandEvent& WXUNUSED(event))
+{
+    if (skins_on)
+    {
+      if (yesnomessagebox("This mode does not work with the Lisa Skin.  Shut off the skin?",
+                          "Remove Skin?") == 0)
+        return;
+    }
+    turn_skins_off();
+    my_lisawin->SetVideoMode(vidmod_fitwindow);
 }
 
 void LisaEmFrame::OnVideoAAGray(wxCommandEvent& WXUNUSED(event))
@@ -4379,6 +4499,14 @@ void LisaWin::LogKeyEvent(const wxChar* WXUNUSED(name), wxKeyEvent& event, int k
     case WXK_MENU:
       lisakey = KEYCODE_COMMAND;
       break;
+    case WXK_WINDOWS_LEFT:
+    case WXK_WINDOWS_RIGHT:
+      // a real Apple keyboard's Command/Apple-logo key is reported as the
+      // Super/"Windows" keysym on Linux - map it to the Lisa's Apple key
+      // too, so e.g. Apple+1..N startup-device selection works from real
+      // Apple hardware, not just via the Alt key.
+      lisakey = KEYCODE_COMMAND;
+      break;
 
 #endif
 #if defined(__WXOSX__)
@@ -4388,6 +4516,13 @@ void LisaWin::LogKeyEvent(const wxChar* WXUNUSED(name), wxKeyEvent& event, int k
     // case WXK_CONTROL:            lisakey=KEYCODE_LOPTION;         break;
     // src/host/wxui/lisaem_wx.cpp:3157:14: error: duplicate case value: 'WXK_CONTROL' and 'WXK_COMMAND' both equal '308'
     case WXK_COMMAND:
+      // Physical Command can't be the live Apple-key modifier on Mac: macOS
+      // reserves Cmd-Q/H/M (Quit/Hide/Minimize) at the OS level, so those
+      // keystrokes never reach the app at all. Physical Control already
+      // reaches the Lisa untouched (macOS auto-translates Ctrl+<letter> into
+      // the ASCII control-code range, same as every other platform), so
+      // that's what live Apple+<letter> typing uses instead - this mapping
+      // only matters for Raw Keyboard mode.
       lisakey = KEYCODE_LOPTION;
       break;
 
@@ -4705,40 +4840,29 @@ void LisaWin::OnChar(wxKeyEvent& event)
       my_lisaframe->OnFullScreen(foo);
       return;
     }
+
+    // The Power Button menu item's "Ctrl-Alt-P" label never had a working
+    // accelerator, on any platform - menu accelerators are dispatched from
+    // OnKeyDown/wx's own key-event chain, which this class's OnKeyDown
+    // never Skip()s for non-arrow-key/non-asciikeyboard-mode keys, so the
+    // frame-level accelerator table never sees the keystroke. F12 is
+    // wired here the same hardcoded way F11 already is above, matching
+    // the fix applied on the lisa-fixes-1024x768 branch - this is what
+    // the GPIO power-button watcher actually presses.
+    if (keycode == WXK_F12)
+    {
+      my_lisaframe->OnPOWERKEY(foo);
+      return;
+    }
 #endif
 
-    if (event.CmdDown())
-    {
-      if (keycode == WXK_ADD || keycode == WXK_NUMPAD_ADD ||
-          keycode == 0x2b || keycode == 0x3d)
-      {
-        ALERT_LOG(0, "CTRL+");
-        my_lisaframe->OnZoomIn(foo);
-        return;
-      }
-      if (keycode == WXK_SUBTRACT || keycode == WXK_NUMPAD_SUBTRACT ||
-          keycode == 0x2d)
-      {
-        ALERT_LOG(0, "CTRL-");
-        my_lisaframe->OnZoomOut(foo);
-        return;
-      }
-      if (keycode == '.')
-      {
-        my_lisaframe->OnPause(foo);
-        return;
-      }
-      if (keycode == 'n' || keycode == 'n' - 'a' + 1)
-      {
-        my_lisaframe->OnNewFLOPPY(foo);
-        return;
-      }
-      if (keycode == 'o' || keycode == 'o' - 'a' + 1)
-      {
-        my_lisaframe->OnFLOPPY(foo);
-        return;
-      }
-    }
+    // Zoom/Pause/floppy-insert used to be hijacked here by hand because their
+    // menu accelerators were broken (embedded in the wrong wxMenu::Append
+    // argument, so they never actually fired). Now that those accelerators
+    // (Ctrl-Alt-+/-/./O/N) are fixed, they trigger through the normal menu
+    // system before OnChar ever sees the keystroke - manually intercepting
+    // plain Cmd+<key> here as well would just steal those same keystrokes
+    // from ever reaching the Lisa as live Apple+<key> input.
 
     if (
         keycode == WXK_SHIFT || // avoid inserting extra ascii 1,2,4 on shift,alt,control down.
@@ -6290,6 +6414,267 @@ int LisaWin::RePaint_DoubleY(int startx, int starty, int endx, int endy)
     return 1;
 }
 
+int LisaWin::RePaint_BoxFilter(int destW, int destH)
+{
+    // Generalized 2-axis box-filter (coverage-weighted grayscale) upscaler from the
+    // native 720x364 Lisa framebuffer to an arbitrary destW x destH target. Each
+    // output pixel's exact fractional overlap with up to 2 source pixels per axis (so
+    // up to 4 source taps total) is computed and blended - this is the technique
+    // RePaint_Fill1024 introduced for its horizontal axis (720->1024, ratio 64:45),
+    // generalized here to both axes and to any target size, so it can back both a
+    // fixed target (Fill 1024x768) and a live-resized one (Fit to Window). It
+    // degenerates to exact nearest-neighbor replication whenever destW/720 or
+    // destH/364 happens to be a clean integer ratio (e.g. the fixed Fill mode's
+    // exact vertical 2x), so no separate integer-ratio special case is needed.
+    // Always redraws the full frame (no dirty-rect optimization) for simplicity.
+    int x, y;
+    uint8 byteval;
+    uint32 d;
+
+    if (skins_on)
+    {
+      ALERT_LOG(0, "Skins should not be on!!!!");
+      turn_skins_off();
+    }
+
+    if (destW < 1)
+      destW = 1;
+    if (destH < 1)
+      destH = 1;
+
+    if (!my_lisabitmap || my_lisabitmap->GetWidth() != destW || my_lisabitmap->GetHeight() != destH)
+    {
+      delete my_lisabitmap;
+      delete my_memDC;
+      my_memDC = new class wxMemoryDC;
+      my_lisabitmap = new class wxBitmap(destW, destH, DEPTH);
+
+      my_memDC->SelectObjectAsSource(*my_lisabitmap);
+      my_memDC->SetBrush(FILLERBRUSH);
+      my_memDC->SetPen(FILLERPEN);
+      my_memDC->DrawRectangle(0, 0, destW, destH);
+
+      delete display_image;
+      display_image = NULL;
+    }
+
+    if (!my_lisabitmap)
+      return 0;
+
+    if (!display_image)
+      display_image = new wxImage(my_lisabitmap->ConvertToImage());
+
+    // horizontal box-filter LUT (source column(s) + coverage weights), computed once
+    // per frame and reused for every row.
+    int *hsrc0 = new int[destW];
+    int *hsrc1 = new int[destW];
+    uint32 *hcov0 = new uint32[destW];
+    uint32 *hcov1 = new uint32[destW];
+    uint32 *htot = new uint32[destW];
+
+    for (x = 0; x < destW; x++)
+    {
+      uint64 start64 = (uint64)x * 720 * 1024 / destW;
+      uint64 end64 = (uint64)(x + 1) * 720 * 1024 / destW;
+      if (end64 <= start64)
+        end64 = start64 + 1;
+
+      uint32 src0 = (uint32)(start64 >> 10);
+      uint32 src1 = (uint32)((end64 - 1) >> 10);
+      if (src0 > 719)
+        src0 = 719;
+      if (src1 > 719)
+        src1 = 719;
+
+      hsrc0[x] = src0;
+      hsrc1[x] = src1;
+      htot[x] = (uint32)(end64 - start64);
+
+      if (src1 == src0)
+      {
+        hcov0[x] = htot[x];
+        hcov1[x] = 0;
+      }
+      else
+      {
+        uint64 boundary64 = (uint64)(src0 + 1) << 10;
+        hcov0[x] = (uint32)(boundary64 - start64);
+        hcov1[x] = (uint32)(end64 - boundary64);
+      }
+    }
+
+    for (y = 0; y < destH; y++)
+    {
+      uint64 vstart64 = (uint64)y * 364 * 1024 / destH;
+      uint64 vend64 = (uint64)(y + 1) * 364 * 1024 / destH;
+      if (vend64 <= vstart64)
+        vend64 = vstart64 + 1;
+
+      uint32 vsrc0 = (uint32)(vstart64 >> 10);
+      uint32 vsrc1 = (uint32)((vend64 - 1) >> 10);
+      if (vsrc0 > 363)
+        vsrc0 = 363;
+      if (vsrc1 > 363)
+        vsrc1 = 363;
+
+      uint32 vtot = (uint32)(vend64 - vstart64);
+      uint32 vcov0, vcov1;
+
+      if (vsrc1 == vsrc0)
+      {
+        vcov0 = vtot;
+        vcov1 = 0;
+      }
+      else
+      {
+        uint64 vboundary64 = (uint64)(vsrc0 + 1) << 10;
+        vcov0 = (uint32)(vboundary64 - vstart64);
+        vcov1 = (uint32)(vend64 - vboundary64);
+      }
+
+      for (x = 0; x < destW; x++)
+      {
+        int src0x = hsrc0[x], src1x = hsrc1[x];
+        uint32 hc0 = hcov0[x], hc1 = hcov1[x], ht = htot[x];
+        int bitpos;
+        uint32 level, hval0, hval1;
+
+        bitpos = 7 - (src0x & 7);
+        byteval = lisaram[videolatchaddress + ((yoffset[vsrc0] + (src0x >> 3)) & 32767)];
+        level = bright[((byteval >> bitpos) & 1) ? 7 : 0];
+        hval0 = level * hc0;
+
+        if (hc1)
+        {
+          bitpos = 7 - (src1x & 7);
+          byteval = lisaram[videolatchaddress + ((yoffset[vsrc0] + (src1x >> 3)) & 32767)];
+          level = bright[((byteval >> bitpos) & 1) ? 7 : 0];
+          hval0 += level * hc1;
+        }
+        hval0 /= ht;
+
+        if (vcov1)
+        {
+          bitpos = 7 - (src0x & 7);
+          byteval = lisaram[videolatchaddress + ((yoffset[vsrc1] + (src0x >> 3)) & 32767)];
+          level = bright[((byteval >> bitpos) & 1) ? 7 : 0];
+          hval1 = level * hc0;
+
+          if (hc1)
+          {
+            bitpos = 7 - (src1x & 7);
+            byteval = lisaram[videolatchaddress + ((yoffset[vsrc1] + (src1x >> 3)) & 32767)];
+            level = bright[((byteval >> bitpos) & 1) ? 7 : 0];
+            hval1 += level * hc1;
+          }
+          hval1 /= ht;
+
+          d = (hval0 * vcov0 + hval1 * vcov1) / vtot;
+        }
+        else
+        {
+          d = hval0;
+        }
+
+        display_image->SetRGB(x, y, (uint8)d, (uint8)d, (uint8)(d + EXTRABLUE));
+      }
+    }
+
+    delete[] hsrc0;
+    delete[] hsrc1;
+    delete[] hcov0;
+    delete[] hcov1;
+    delete[] htot;
+
+    delete my_lisabitmap;
+    my_lisabitmap = new wxBitmap(*display_image);
+    my_memDC->SelectObjectAsSource(*my_lisabitmap);
+
+    e_dirty_x_min = 0;
+    e_dirty_x_max = destW;
+    e_dirty_y_min = 0;
+    e_dirty_y_max = destH;
+
+    memcpy(dirtyvidram, &lisaram[videolatchaddress], 32768);
+    repaintall |= REPAINT_INVALID_WINDOW | REPAINT_VIDEO_TO_SKIN;
+
+    return 1;
+}
+
+int LisaWin::RePaint_Fill1024(int startx, int starty, int endx, int endy)
+{
+    // Fixed 1024x768-panel target: 720x364 -> 1024x728 (exact vertical 2x, box-filter
+    // horizontal at the non-integer 64:45 ratio). See RePaint_BoxFilter for the
+    // shared implementation.
+    return RePaint_BoxFilter(1024, 364 * 2);
+}
+
+void LisaWin::ComputeFitWindowSize(int *outW, int *outH)
+{
+    // Largest box with the same 1024:728 aspect ratio as the fixed Fill 1024x768
+    // mode that fits inside LisaWin's own actual on-screen area. Deliberately using
+    // this window's own GetSize() rather than my_lisaframe->GetRect(): the frame's
+    // outer rect includes the status bar (and title bar), and wx already keeps this
+    // window's own size in sync with the frame's real content area (excluding the
+    // status bar) on every resize - that's the same mechanism that already makes the
+    // image rescale correctly when the window is resized.
+    int w_width = 1024, w_height = 768; // sane fallback before the frame exists
+
+    GetSize(&w_width, &w_height);
+    double hs = (hidpi_scale > 0.0) ? hidpi_scale : 1.0;
+    w_width = (int)(w_width / hs);
+    w_height = (int)(w_height / hs);
+
+    if (w_width < 64)
+      w_width = 64;
+    if (w_height < 64)
+      w_height = 64;
+
+    int destW = w_width;
+    int destH = (int)(((long)destW * (364 * 2)) / 1024);
+    if (destH > w_height)
+    {
+      destH = w_height;
+      destW = (int)(((long)destH * 1024) / (364 * 2));
+    }
+
+    if (destH > 16384) // sanity cap only, not a real hardware limit
+    {
+      destH = 16384;
+      destW = (int)(((long)destH * 1024) / (364 * 2));
+    }
+    if (destW < 64)
+      destW = 64;
+    if (destH < 64)
+      destH = 64;
+
+    *outW = destW;
+    *outH = destH;
+}
+
+int LisaWin::RePaint_FitWindow(int startx, int starty, int endx, int endy)
+{
+    // Same box-filter technique as RePaint_Fill1024, but the target size tracks the
+    // live window size (preserving the 1024:728 aspect ratio) instead of being fixed.
+    int fw, fh;
+
+    // Re-assert the 100% lock every repaint - if the user changes zoom % via the
+    // menu/hotkey while this mode is already active, don't let a second DC-level
+    // resample stage stack on top of the box filter.
+    hidpi_scale = 1.0;
+
+    ComputeFitWindowSize(&fw, &fh);
+
+    if (fw != effective_lisa_vid_size_x || fh != effective_lisa_vid_size_y)
+      buildscreenymap_generic(fh);
+
+    effective_lisa_vid_size_x = fw;
+    effective_lisa_vid_size_y = fh;
+    o_effective_lisa_vid_size_x = fw;
+    o_effective_lisa_vid_size_y = fh;
+
+    return RePaint_BoxFilter(fw, fh);
+}
 
 int LisaWin::RePaint_2X3Y(int startx, int starty, int endx, int endy)
 {
@@ -6496,10 +6881,11 @@ int LisaWin::OnPaint_skinless(wxRect &rect, DCTYPE &dc)
     height = rect.GetHeight(); // get region to repaint
 
     wxCoord w, h;
-    dc.GetSize(&w, &h);                 // these are inside the window, and scaled * hidpi_scale via SetUserScale, and this is virtually much larger due to scrolling
-    wxRect r = my_lisaframe->GetRect(); // these are outside the viewport, and the true size of the window, unscaled - want this one!
-    w_width = r.GetWidth();
-    w_height = r.GetHeight();
+    dc.GetSize(&w, &h); // these are inside the window, and scaled * hidpi_scale via SetUserScale, and this is virtually much larger due to scrolling
+    // This window's own size, unscaled - the true drawable area, correctly excluding
+    // the frame's title bar/menu bar/status bar (unlike my_lisaframe->GetRect(),
+    // which is the full outer frame including all of that chrome).
+    GetSize(&w_width, &w_height);
     ww_width = w_width / hidpi_scale;
     ww_height = w_height / hidpi_scale;
 
@@ -6532,7 +6918,7 @@ int LisaWin::OnPaint_skinless(wxRect &rect, DCTYPE &dc)
     }
 
     ox = (ww_width - _H(effective_lisa_vid_size_x)) / 2;
-    oy = (ww_height - _H(effective_lisa_vid_size_x)) / 2;
+    oy = (ww_height - _H(effective_lisa_vid_size_y)) / 2;
 
     if (ox < 0 || (!skinless_center))
       ox = 0;
@@ -7299,6 +7685,17 @@ void LisaWin::OnMouseMove(wxMouseEvent &event)
         y -= oy;
         ;
       }
+      else if (lisa_ui_video_mode == vidmod_fill1024 || lisa_ui_video_mode == vidmod_fitwindow)
+      {
+        // Both modes' displayed bitmap is wider than the Lisa's native 720px - rescale
+        // the on-screen x coordinate back down to native Lisa coordinate space, the
+        // inverse of the box-filter resample RePaint_BoxFilter does when drawing.
+        // effective_lisa_vid_size_x is always 1024 for Fill1024, and tracks the live
+        // window size for Fit to Window.
+        x -= skin.screen_origin_x;
+        y -= skin.screen_origin_y;
+        x = x * 720 / effective_lisa_vid_size_x;
+      }
       else
       {
         x -= skin.screen_origin_x;
@@ -7312,7 +7709,8 @@ void LisaWin::OnMouseMove(wxMouseEvent &event)
     if (y < 0)
     {
       y = 0;
-      mouse_in_crt = 0;
+      if (lisa_ui_video_mode != vidmod_fill1024) // LISAEM-PATCH: Fill mode clamps instead of releasing the pointer
+        mouse_in_crt = 0;
     }
 
     if (!skins_on && lisa_ui_video_mode == vidmod_hq35x)
@@ -7326,17 +7724,30 @@ void LisaWin::OnMouseMove(wxMouseEvent &event)
     }
     else
     {
-      if (y > o_effective_lisa_vid_size_y)
+      if (y > o_effective_lisa_vid_size_y || (lisa_ui_video_mode == vidmod_fill1024 && y >= o_effective_lisa_vid_size_y))
       {
-        y = o_effective_lisa_vid_size_y;
-        mouse_in_crt = 0;
+        // LISAEM-PATCH: in Fill mode clamp to the last valid row (screen_to_mouse[] is only filled up to size-1;
+        // index == size reads a zero and sent the Lisa cursor to the top) instead of releasing the pointer.
+        if (lisa_ui_video_mode == vidmod_fill1024)
+          y = o_effective_lisa_vid_size_y - 1;
+        else
+        {
+          y = o_effective_lisa_vid_size_y;
+          mouse_in_crt = 0;
+        }
       }
-      y = screen_to_mouse[y];
+      if (lisa_ui_video_mode == vidmod_fitwindow && fitwindow_screen_to_mouse && y < fitwindow_screen_to_mouse_cap)
+        y = fitwindow_screen_to_mouse[y];
+      else
+        y = screen_to_mouse[y];
     }
 
     if (x < 0 || x > lisa_vid_size_x)
     {
-      mouse_in_crt = 0;
+      if (lisa_ui_video_mode == vidmod_fill1024) // LISAEM-PATCH
+        x = (x < 0) ? 0 : (lisa_vid_size_x - 1);
+      else
+        mouse_in_crt = 0;
     }
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -7682,6 +8093,19 @@ void LisaWin::OnMouseMove(wxMouseEvent &event)
                 pos.x, pos.y);
     }
 #endif
+}
+
+void LisaWin::OnSize(wxSizeEvent& event)
+{
+    // Fit-to-Window mode's target size tracks the live window size, so a resize has
+    // to force a rebuild even when nothing on the Lisa's own screen changed - every
+    // other video mode has a fixed target size and doesn't need this.
+    if (lisa_ui_video_mode == vidmod_fitwindow)
+    {
+      dirtyscreen = 1;
+      Refresh(false, NULL);
+    }
+    event.Skip();
 }
 
 
@@ -8242,6 +8666,8 @@ void update_menu_checkmarks(void)
       DisplayMenu->Check(ID_VID_AA, (lisa_ui_video_mode == vidmod_aa));
       DisplayMenu->Check(ID_VID_AAG, (lisa_ui_video_mode == vidmod_aag));
       DisplayMenu->Check(ID_VID_HQ35X, (lisa_ui_video_mode == vidmod_hq35x));
+      DisplayMenu->Check(ID_VID_FILL1024, (lisa_ui_video_mode == vidmod_fill1024));
+      DisplayMenu->Check(ID_VID_FITWINDOW, (lisa_ui_video_mode == vidmod_fitwindow));
 
       DisplayMenu->Check(ID_VID_DY, (lisa_ui_video_mode == vidmod_2y));
       DisplayMenu->Check(ID_VID_SY, (lisa_ui_video_mode == vidmod_raw));
@@ -9251,10 +9677,12 @@ LisaEmFrame::LisaEmFrame(const wxString& title)
     DisplayScaleSub->AppendRadioItem(ID_VID_SCALE_300, wxT("3.00x"), wxT("Set Video Magnification Size 3.00x"));
 #endif
     DisplayScaleSub->AppendSeparator();
-    DisplayScaleSub->Append(ID_VID_SCALE_ZOOMIN, wxT("Zoom In \tCtrl-+"), wxT("Zoom In"));
-    DisplayScaleSub->Append(ID_VID_SCALE_ZOOMOUT, wxT("Zoom Out \tCtrl--"), wxT("Zoom Out"));
+    DisplayScaleSub->Append(ID_VID_SCALE_ZOOMIN, wxT("Zoom In \tCtrl-Alt-+"), wxT("Zoom In"));
+    DisplayScaleSub->Append(ID_VID_SCALE_ZOOMOUT, wxT("Zoom Out \tCtrl-Alt--"), wxT("Zoom Out"));
 
     DisplayMenu->AppendRadioItem(ID_VID_HQ35X, wxT("HQX Upscaler"), wxT("Aspect Corrected High Quality Magnification Filer hq3.5x"));
+    DisplayMenu->AppendRadioItem(ID_VID_FILL1024, wxT("Fill 1024x768"), wxT("Box-filter antialiased fill for a fixed 1024x768 panel"));
+    DisplayMenu->AppendRadioItem(ID_VID_FITWINDOW, wxT("Fit to Window"), wxT("Box-filter antialiased fill for the current window size, at a 1024x768 aspect ratio"));
     DisplayMenu->AppendRadioItem(ID_VID_AA, wxT("AntiAliased"), wxT("Aspect Corrected with Anti Aliasing"));
     DisplayMenu->AppendRadioItem(ID_VID_AAG, wxT("AntiAliased with Gray Replacement"), wxT("Aspect Corrected with Anti Aliasing and Gray Replacing"));
     DisplayMenu->AppendRadioItem(ID_VID_SY, wxT("Raw"), wxT("Uncorrected Aspect Ratio"));
@@ -9326,23 +9754,23 @@ LisaEmFrame::LisaEmFrame(const wxString& title)
     helpMenu->Append(ID_LISAFAQ, wxT("Lisa FAQ webpage"), wxT("https://lisafaq.sunder.net"));
     helpMenu->Append(ID_LISALIST2, wxT("LisaList2 Forum"), wxT("https://lisalist2.com"));
 
-    keyMenu->Append(ID_POWERKEY, wxT("Power Button"), wxT("Push the Power Button"));
-    keyMenu->Append(ID_APPLEPOWERKEY, wxT("Apple+Power Button"), wxT("Push Apple + the Power Button"));
+    keyMenu->Append(ID_POWERKEY, wxT("Power Button\tCtrl-Alt-P"), wxT("Push the Power Button"));
+    keyMenu->Append(ID_APPLEPOWERKEY, wxT("Apple+Power Button\tCtrl-Alt-Shift-P"), wxT("Push Apple + the Power Button"));
     keyMenu->AppendSeparator();
 
-    keyMenu->Append(ID_KEY_APL_DOT, wxT("Apple ."), wxT("Apple + ."));
+    keyMenu->Append(ID_KEY_APL_DOT, wxT("Apple .\tCtrl-Alt-,"), wxT("Apple + ."));
 
-    keyMenu->Append(ID_KEY_APL_S, wxT("Apple S"), wxT("Apple + S"));
-    keyMenu->Append(ID_KEY_APL_ENTER, wxT("Apple Enter"), wxT("Apple + Enter"));
-    keyMenu->Append(ID_KEY_APL_RENTER, wxT("Apple Right Enter"), wxT("Apple + Numpad Enter"));
+    keyMenu->Append(ID_KEY_APL_S, wxT("Apple S"), wxT("Apple + S")); // reachable live via Cmd-S (Apple-key passthrough)
+    keyMenu->Append(ID_KEY_APL_ENTER, wxT("Apple Enter\tCtrl-Alt-Return"), wxT("Apple + Enter"));
+    keyMenu->Append(ID_KEY_APL_RENTER, wxT("Apple Right Enter\tCtrl-Alt-Shift-Return"), wxT("Apple + Numpad Enter"));
 
-    keyMenu->Append(ID_KEY_APL_1, wxT("Apple 1"), wxT("Apple + 1"));
-    keyMenu->Append(ID_KEY_APL_2, wxT("Apple 2"), wxT("Apple + 2"));
-    keyMenu->Append(ID_KEY_APL_3, wxT("Apple 3"), wxT("Apple + 3"));
+    keyMenu->Append(ID_KEY_APL_1, wxT("Apple 1\tCtrl-Alt-1"), wxT("Apple + 1"));
+    keyMenu->Append(ID_KEY_APL_2, wxT("Apple 2\tCtrl-Alt-2"), wxT("Apple + 2"));
+    keyMenu->Append(ID_KEY_APL_3, wxT("Apple 3\tCtrl-Alt-3"), wxT("Apple + 3"));
 
-    keyMenu->Append(ID_KEY_OPT_0, wxT("Option 0"), wxT("Option 0"));
-    keyMenu->Append(ID_KEY_OPT_4, wxT("Option 4"), wxT("Option 4"));
-    keyMenu->Append(ID_KEY_OPT_7, wxT("Option 7"), wxT("Option 7"));
+    keyMenu->Append(ID_KEY_OPT_0, wxT("Option 0\tCtrl-Alt-0"), wxT("Option 0"));
+    keyMenu->Append(ID_KEY_OPT_4, wxT("Option 4\tCtrl-Alt-4"), wxT("Option 4"));
+    keyMenu->Append(ID_KEY_OPT_7, wxT("Option 7\tCtrl-Alt-7"), wxT("Option 7"));
 
     keyMenu->AppendSeparator();
     keyMenu->Append(ID_KEY_WD2501, wxT("w(0,2501)unix"), wxT("boot UniPlus from hard drive"));
@@ -9363,11 +9791,11 @@ LisaEmFrame::LisaEmFrame(const wxString& title)
     fileMenu->Append(wxID_PREFERENCES, wxT("Preferences"), wxT("Configure this Lisa"));
 
     fileMenu->AppendSeparator();
-    fileMenu->AppendCheckItem(ID_PAUSE, wxT("Pause"), wxT("Pause Emulation\tCtrl-."));
+    fileMenu->AppendCheckItem(ID_PAUSE, wxT("Pause\tCtrl-Alt-."), wxT("Pause Emulation"));
     fileMenu->AppendSeparator();
 
-    fileMenu->Append(ID_FLOPPY, wxT("Insert diskette"), wxT("Insert a disk image\tCtrl-O"));
-    fileMenu->Append(ID_NewFLOPPY, wxT("Insert blank diskette"), wxT("Create, and insert, a blank disk image\tCtrl-N"));
+    fileMenu->Append(ID_FLOPPY, wxT("Insert diskette\tCtrl-Alt-O"), wxT("Insert a disk image"));
+    fileMenu->Append(ID_NewFLOPPY, wxT("Insert blank diskette\tCtrl-Alt-N"), wxT("Create, and insert, a blank disk image"));
     fileMenu->AppendSeparator();
     fileMenu->Append(ID_PROFILE_NEW, wxT("Create new Profile image"), wxT("Creates a blank ProFile storage file"));
     fileMenu->AppendSeparator();
@@ -9377,12 +9805,12 @@ LisaEmFrame::LisaEmFrame(const wxString& title)
     fileMenu->AppendSeparator();
 #endif
     fileMenu->Append(ID_SCREENSHOT, wxT("Screenshot"), wxT("Save the current screen as an image"));
-    fileMenu->Append(ID_SCREENSHOT_FULL, wxT("Full Screenshot"), wxT("Save a screenshot along with the skin\tCtrl-S"));
+    fileMenu->Append(ID_SCREENSHOT_FULL, wxT("Full Screenshot\tCtrl-Alt-Shift-S"), wxT("Save a screenshot along with the skin"));
     fileMenu->Append(ID_SCREENSHOT_RAW, wxT("Raw Screenshot"), wxT("Save a raw screenshot"));
 
     fileMenu->AppendSeparator();
 
-    fileMenu->Append(ID_FUSH_PRNT, wxT("Flush Print Jobs"), wxT("Force pending print jobs to print\tCtrl-P"));
+    fileMenu->Append(ID_FUSH_PRNT, wxT("Flush Print Jobs\tCtrl-Alt-F"), wxT("Force pending print jobs to print"));
 
     fileMenu->AppendSeparator();
 
@@ -9988,6 +10416,19 @@ extern "C" void connect_device_to_serial(int port, FILE **scc_port_F, uint8 *ser
       }
       return;
     }
+
+#ifndef __MSVCRT__
+    if (setting->IsSameAs(_T("FujiNet + PseudoTTY"), false))
+    {
+      // Both on one port: Lisa programs' FujiNet and the Workshop console (which only moves to Serial B). FujiBus
+      // frames go to the FujiNet, everything else to the pty named by the setting. See z8530-fujinet.c
+      *scc_port_F = NULL;
+      *serial = SCC_FUJINET_PTY;
+      init_fujinet_serial_port(port);
+      init_pty_serial_port(port, cstr_param);
+      return;
+    }
+#endif
 
     if (setting->IsSameAs(_T("FujiNet"), false))
     {

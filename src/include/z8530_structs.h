@@ -46,6 +46,7 @@
 #define SCC_TERMINAL 23 // terminal window
 #define SCC_SHELL 24    // shell
 #define SCC_FUJINET 25  // emulated RS-232 FujiNet (see z8530-fujinet.c)
+#define SCC_FUJINET_PTY 26  // FujiNet + PseudoTTY on one port: FujiBus frames to the FujiNet, the rest to the pty
 
 #define SCC_BUFFER_SIZE 2
 
