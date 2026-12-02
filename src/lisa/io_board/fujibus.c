@@ -358,10 +358,251 @@ static void web_config(fujibus_t *fb)
 }
 
 /* Start the HTTP request for the current spec.  Returns 1 if started (reply deferred). */
+
+/* ---- SHA-256 (FIPS 180-4) -------------------------------------------------- */
+
+static const uint32_t K256[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void sha256_block(uint32_t s[8], const uint8_t *p)
+{
+  uint32_t w[64], a, b, c, d, e, f, g, h, t1, t2;
+  int i;
+  for (i = 0; i < 16; i++)
+    w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) | ((uint32_t)p[4 * i + 2] << 8) | p[4 * i + 3];
+  for (i = 16; i < 64; i++)
+  {
+    uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  a = s[0]; b = s[1]; c = s[2]; d = s[3]; e = s[4]; f = s[5]; g = s[6]; h = s[7];
+  for (i = 0; i < 64; i++)
+  {
+    t1 = h + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
+    t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+  }
+  s[0] += a; s[1] += b; s[2] += c; s[3] += d; s[4] += e; s[5] += f; s[6] += g; s[7] += h;
+}
+
+void fujibus_sha256(const uint8_t *data, size_t len, uint8_t out[32])
+{
+  uint32_t s[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  uint8_t tail[128];
+  size_t full = len / 64, rem = len % 64, i, tl;
+  uint64_t bits = (uint64_t)len * 8;
+  for (i = 0; i < full; i++)
+    sha256_block(s, data + 64 * i);
+  memset(tail, 0, sizeof tail);
+  memcpy(tail, data + 64 * full, rem);
+  tail[rem] = 0x80;
+  tl = (rem < 56) ? 64 : 128;
+  for (i = 0; i < 8; i++)
+    tail[tl - 1 - i] = (uint8_t)(bits >> (8 * i));
+  sha256_block(s, tail);
+  if (tl == 128)
+    sha256_block(s, tail + 64);
+  for (i = 0; i < 8; i++)
+  {
+    out[4 * i] = (uint8_t)(s[i] >> 24);
+    out[4 * i + 1] = (uint8_t)(s[i] >> 16);
+    out[4 * i + 2] = (uint8_t)(s[i] >> 8);
+    out[4 * i + 3] = (uint8_t)s[i];
+  }
+}
+
+/* ---- M: media device ------------------------------------------------------- */
+
+static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+/* Disk Copy 4.2: 84-byte header (name length at 0, data size at 64, tag size at 68, magic
+ * 0x0100 at 82), then the data, then the tags. */
+static int looks_like_dc42(const uint8_t *d, size_t n)
+{
+  uint32_t data, tags;
+  if (n < 84 || d[0] > 63 || d[82] != 0x01 || d[83] != 0x00)
+    return 0;
+  data = be32(d + 64);
+  tags = be32(d + 68);
+  return data >= 512 && data <= FUJI_MEDIA_MAX && tags <= FUJI_MEDIA_MAX && (size_t)84 + data + tags == n;
+}
+
+/* A safe cache file name from the last path segment of the URL. */
+static void media_file_name(const char *url, char *out, size_t outsz)
+{
+  const char *p = strstr(url, "://"), *seg, *e;
+  size_t n = 0, i;
+  p = p ? p + 3 : url;
+  p += strcspn(p, "/?#"); /* skip the host */
+  seg = p;
+  e = p + strcspn(p, "?#");
+  while (p < e)
+  {
+    if (*p == '/')
+      seg = p + 1;
+    p++;
+  }
+  for (i = 0; seg + i < e && n < outsz - 8 && n < 48; i++)
+  {
+    unsigned char c = (unsigned char)seg[i];
+    out[n++] = (isalnum(c) || c == '.' || c == '_' || c == '-') ? (char)c : '_';
+  }
+  out[n] = 0;
+  while (out[0] == '.') /* no hidden or dot-dot names */
+    memmove(out, out + 1, strlen(out));
+  if (!out[0])
+    strcpy(out, "disk");
+  n = strlen(out);
+  if (n < 5 || strcasecmp(out + n - 5, ".dc42") != 0)
+    strcat(out, ".dc42");
+}
+
+static void media_fail(fujibus_t *fb, int err)
+{
+  fb->media_busy = 0;
+  fb->media_state = FUJI_MEDIA_ERROR;
+  fb->media_err = err;
+}
+
+static void media_done(fujibus_t *fb, int status, const uint8_t *data, size_t len)
+{
+  uint8_t sum[32];
+  fb->media_busy = 0;
+  if (status != FUJI_ST_OK || !data)
+    return media_fail(fb, FUJI_MERR_DOWNLOAD);
+  if (len > FUJI_MEDIA_MAX)
+    return media_fail(fb, FUJI_MERR_TOO_BIG);
+  if (!looks_like_dc42(data, len))
+    return media_fail(fb, FUJI_MERR_NOT_DC42);
+  if (fb->media_sha[0])
+  {
+    char hex[65];
+    int i;
+    fujibus_sha256(data, len, sum);
+    for (i = 0; i < 32; i++)
+      snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+    if (strcasecmp(hex, fb->media_sha) != 0)
+      return media_fail(fb, FUJI_MERR_SHA256);
+  }
+  if (!fb->host->media_insert || fb->host->media_insert(fb->ctx, data, len, fb->media_name) != 0)
+    return media_fail(fb, FUJI_MERR_INSERT);
+  fb->media_state = FUJI_MEDIA_MOUNTED;
+  fb->media_err = FUJI_MERR_NONE;
+  fb->media_size = (uint32_t)len;
+  flog(fb, "M: mounted %s (%u bytes)", fb->media_name, (unsigned)len);
+}
+
+static void media_reply(fujibus_t *fb, uint8_t result)
+{
+  send_reply(fb, FUJIBUS_DEV_MEDIA, ACK, &result, 1);
+}
+
+static int disk_in(fujibus_t *fb)
+{
+  return fb->host && fb->host->media_disk_present && fb->host->media_disk_present(fb->ctx) ? 1 : 0;
+}
+
+static void media_mount(fujibus_t *fb, const uint8_t *pl, size_t plen)
+{
+  const char *fmt = (const char *)pl, *sha, *url, *end = (const char *)pl + plen;
+  const char *z1, *z2, *z3, *path;
+  char host[256];
+  size_t i;
+
+  z1 = memchr(fmt, 0, plen);
+  z2 = z1 ? memchr(z1 + 1, 0, end - (z1 + 1)) : NULL;
+  z3 = z2 ? memchr(z2 + 1, 0, end - (z2 + 1)) : NULL;
+  if (!z3)
+  {
+    flog(fb, "M: MOUNT payload is not three strings -> NAK");
+    send_reply(fb, FUJIBUS_DEV_MEDIA, NAK, NULL, 0);
+    return;
+  }
+  sha = z1 + 1;
+  url = z2 + 1;
+
+  if (!fb->host || !fb->host->media_insert || !fb->host->media_disk_present || !fb->host->http_start)
+    return media_reply(fb, FUJI_MOUNT_UNSUPPORTED);
+  if (strcasecmp(fmt, "dc42") != 0)
+    return media_reply(fb, FUJI_MOUNT_BAD_FORMAT);
+  if (sha[0] && strlen(sha) != 64)
+    return media_reply(fb, FUJI_MOUNT_BAD_REQUEST);
+  for (i = 0; sha[i]; i++)
+    if (!isxdigit((unsigned char)sha[i]))
+      return media_reply(fb, FUJI_MOUNT_BAD_REQUEST);
+  if (strncasecmp(url, "https://", 8) != 0 || strlen(url) > 255 || !parse_url(url, host, sizeof host, &path) ||
+      (!fb->allow_local && fujibus_host_is_local(host)))
+  {
+    flog(fb, "M: refusing url (https only, no local or private addresses)");
+    return media_reply(fb, FUJI_MOUNT_BAD_REQUEST);
+  }
+  if (fb->media_busy)
+    return media_reply(fb, FUJI_MOUNT_BUSY);
+  if (disk_in(fb))
+    return media_reply(fb, FUJI_MOUNT_DISK_PRESENT);
+
+  strcpy(fb->media_sha, sha);
+  media_file_name(url, fb->media_name, sizeof fb->media_name);
+  fb->media_size = 0;
+  fb->media_busy = 1;
+  fb->media_state = FUJI_MEDIA_DOWNLOADING;
+  fb->media_err = FUJI_MERR_NONE;
+  if (fb->host->http_start(fb->ctx, "GET", url, NULL, 0) != 0)
+  {
+    fb->media_busy = 0;
+    fb->media_state = FUJI_MEDIA_IDLE;
+    return media_reply(fb, FUJI_MOUNT_UNSUPPORTED);
+  }
+  flog(fb, "M: MOUNT %s", url);
+  media_reply(fb, FUJI_MOUNT_STARTED);
+}
+
+static void media_status(fujibus_t *fb)
+{
+  uint8_t r[8 + 64];
+  size_t nl = (fb->media_state == FUJI_MEDIA_MOUNTED) ? strlen(fb->media_name) : 0;
+  r[0] = (uint8_t)fb->media_state;
+  r[1] = (uint8_t)fb->media_err;
+  r[2] = (uint8_t)disk_in(fb);
+  r[3] = (uint8_t)nl;
+  r[4] = (uint8_t)(fb->media_size & 0xFF);
+  r[5] = (uint8_t)((fb->media_size >> 8) & 0xFF);
+  r[6] = (uint8_t)((fb->media_size >> 16) & 0xFF);
+  r[7] = (uint8_t)((fb->media_size >> 24) & 0xFF);
+  memcpy(r + 8, fb->media_name, nl);
+  send_reply(fb, FUJIBUS_DEV_MEDIA, ACK, r, 8 + nl);
+}
+
+static void media_eject(fujibus_t *fb)
+{
+  if (fb->media_busy)
+    return media_reply(fb, FUJI_EJECT_BUSY);
+  if (!disk_in(fb))
+    return media_reply(fb, FUJI_EJECT_NO_DISK);
+  if (!fb->host->media_eject || fb->host->media_eject(fb->ctx) != 0)
+    return media_reply(fb, FUJI_EJECT_FAILED);
+  if (fb->media_state == FUJI_MEDIA_MOUNTED)
+    fb->media_state = FUJI_MEDIA_IDLE;
+  media_reply(fb, FUJI_EJECT_OK);
+}
+
 static int begin_http(fujibus_t *fb, const char *method, int kind)
 {
   char host[256];
   const char *url = strip_unit(fb->spec), *path = NULL;
+
+  if (fb->media_busy) /* the host's one HTTP slot is about to be reused: the image will not arrive */
+    media_fail(fb, FUJI_MERR_INTERRUPTED);
 
   if (!parse_url(url, host, sizeof host, &path))
   {
@@ -429,6 +670,11 @@ static void send_status(fujibus_t *fb)
 void fujibus_http_done(fujibus_t *fb, int status, const uint8_t *data, size_t len)
 {
   int kind;
+  if (fb->media_busy && !fb->waiting)
+  {
+    media_done(fb, status, data, len);
+    return;
+  }
   if (!fb->waiting)
     return;
   kind = fb->deferred_kind;
@@ -486,6 +732,7 @@ static void handle(fujibus_t *fb, const uint8_t *pkt, size_t n)
          fujibus_checksum(z, n) == pkt[4] ? "ok" : "wrong");
     return;
   }
+  flog(fb, "<- dev %02X cmd %02X desc %02X, %u bytes", dev, cmd, desc, (unsigned)n);
   npar = FIELD_BYTES[desc & 7];
   if ((size_t)(6 + npar) > n)
     return;
@@ -650,6 +897,23 @@ static void handle(fujibus_t *fb, const uint8_t *pkt, size_t n)
       send_reply(fb, dev, was_failed ? NAK : ACK, NULL, 0);
       return;
     }
+    default:
+      break;
+    }
+  }
+  else if (dev == FUJIBUS_DEV_MEDIA)
+  {
+    switch (cmd)
+    {
+    case 'M':
+      media_mount(fb, payload, plen);
+      return;
+    case 'E':
+      media_eject(fb);
+      return;
+    case 'S':
+      media_status(fb);
+      return;
     default:
       break;
     }

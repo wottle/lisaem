@@ -664,6 +664,7 @@ enum
   ID_FORCE_REFRESH,
 
   ID_HIDE_HOST_MOUSE,
+  ID_DIRECT_MOUSE,
   ID_USE_MOUSE_SCALE,
   ID_DISABLE_SCREEN_DIMMING,
 
@@ -847,6 +848,7 @@ public:
   void OnSkinSelect(wxCommandEvent &event);
   void OnSkinlessCenter(wxCommandEvent &event);
   void OnMouseTopMenu(wxCommandEvent &event);
+  void OnDirectMouse(wxCommandEvent &event);
 
   void OnRefresh60(wxCommandEvent &event);
   void OnRefresh30(wxCommandEvent &event);
@@ -1071,6 +1073,7 @@ EVT_MENU(ID_REFRESH_4Hz, LisaEmFrame::OnRefresh4)
 EVT_MENU(ID_FORCE_REFRESH, LisaEmFrame::OnForceRefresh)
 
 EVT_MENU(ID_HIDE_HOST_MOUSE, LisaEmFrame::OnHideHostMouse)
+EVT_MENU(ID_DIRECT_MOUSE, LisaEmFrame::OnDirectMouse)
 EVT_MENU(ID_USE_MOUSE_SCALE, LisaEmFrame::OnUseMouseScale)
 EVT_MENU(ID_DISABLE_SCREEN_DIMMING, LisaEmFrame::OnDisableScreenDimming)
 
@@ -2924,6 +2927,13 @@ void LisaEmFrame::OnMouseTopMenu(wxCommandEvent& WXUNUSED(event))
     save_global_prefs();
 }
 
+void LisaEmFrame::OnDirectMouse(wxCommandEvent& WXUNUSED(event))
+{
+    mouse_direct = !mouse_direct;
+    update_menu_checkmarks();
+    save_global_prefs();
+}
+
 void LisaEmFrame::OnSkinlessCenter(wxCommandEvent& WXUNUSED(event))
 {
     skinless_center = !skinless_center;
@@ -3501,6 +3511,7 @@ void save_global_prefs(void)
     myConfig->Write(_T("/use_mouse_scale"), (long)my_lisaframe->use_mouse_scale);
     myConfig->Write(_T("/disable_screen_dimming"), (long)::disable_screen_dimming);
     myConfig->Write(_T("/hidehostmouse"), (long)hide_host_mouse);
+    myConfig->Write(_T("/directmouse"), (long)mouse_direct);
 
     my_lisawin->GetClientSize(&x, &y);
     myConfig->Write(_T("/lisawin/sizey"), (long)y); //-my_lisawin->dwy);  // 2019.06.19 these are negative!
@@ -3632,6 +3643,12 @@ bool LisaEmApp::OnInit()
     }
 
     hide_host_mouse = (int)myConfig->Read(_T("/hidehostmouse"), (long)0);
+    mouse_direct = (int)myConfig->Read(_T("/directmouse"), (long)1);
+    {
+      const char *e = getenv("LISAEM_MOUSE_DIRECT"); // env var overrides the saved preference
+      if (e && *e)
+        mouse_direct = (*e != '0');
+    }
     sound_effects_on = (int)myConfig->Read(_T("/soundeffects"), (long)1);
     lisa_ui_video_mode = (int)myConfig->Read(_T("/displaymode"), (long)0);
     asciikeyboard = (int)myConfig->Read(_T("/asciikeyboard"), (long)1);
@@ -8241,6 +8258,7 @@ void update_menu_checkmarks(void)
       {
         fileMenu->Check(ID_PAUSE, (my_lisaframe->running == emulation_paused));
         DisplayMenu->Check(ID_HIDE_HOST_MOUSE, !!hide_host_mouse);
+        DisplayMenu->Check(ID_DIRECT_MOUSE, !!mouse_direct);
         DisplayMenu->Check(ID_USE_MOUSE_SCALE, my_lisaframe->use_mouse_scale);
         DisplayMenu->Check(ID_DISABLE_SCREEN_DIMMING, ::disable_screen_dimming);
 
@@ -9261,6 +9279,7 @@ LisaEmFrame::LisaEmFrame(const wxString& title)
     DisplayMenu->AppendSeparator();
 
     DisplayMenu->AppendCheckItem(ID_HIDE_HOST_MOUSE, wxT("Hide Host Mouse Pointer"), wxT("Hides the host mouse pointer - may cause lag"));
+    DisplayMenu->AppendCheckItem(ID_DIRECT_MOUSE, wxT("Direct Mouse"), wxT("Lisa pointer follows the host pointer immediately instead of easing toward it; turn off if the pointer overshoots or jitters"));
     DisplayMenu->AppendCheckItem(ID_USE_MOUSE_SCALE, wxT("Use Mouse Scaling"), wxT("Enab;e/Disable this if mouse tracking doesn't work"));
     DisplayMenu->AppendCheckItem(ID_DISABLE_SCREEN_DIMMING, wxT("Disable Screen Dimming"), wxT("Prevent the screen from dimming, as the LOS auto dimming is annoying at high emulation speeds"));
 
@@ -11133,4 +11152,69 @@ char *get_welcome_fortune(void)
 {
     static char *fubar = "Welcome to LisaEm!";
     return fubar;
+}
+
+
+// ---- FujiNet M: (media) device: download-and-mount support (see src/lisa/io_board/fujibus.c) ----
+// The drive used is the one "Insert Diskette" uses: the upper one in Lisa 1 mode, else the only one.
+
+extern "C" void floppy_eject_button_pressed(uint8 on_upper_floppy_drive);
+#define FUJI_MEDIA_KEEP 20 // images kept in the cache folder
+
+static bool fuji_media_upper(void) { return lisa_one_mode ? true : false; }
+
+extern "C" int fujinet_host_floppy_present(void)
+{
+  return (fuji_media_upper() ? is_upper_floppy_currently_inserted() : is_lower_floppy_currently_inserted()) ? 1 : 0;
+}
+
+// Save the image in the cache folder and insert it. 0 = inserted.
+extern "C" int fujinet_host_floppy_insert(const uint8_t *data, size_t len, const char *name)
+{
+  if (!my_lisaframe || my_lisaframe->running == emulation_off || !data || !len || !name || !*name)
+    return 1;
+  if (fujinet_host_floppy_present())
+    return 1;
+
+  // On Linux the user data dir is ~/.lisaem, which is LisaEm's config FILE: use a sibling folder then.
+  wxString media_base = wxStandardPaths::Get().GetUserDataDir();
+  if (wxFileName::FileExists(media_base))
+    media_base += _T("-fujinet");
+  wxFileName dir(media_base, wxEmptyString);
+  dir.AppendDir(_T("fujinet-media"));
+  if (!dir.DirExists() && !wxFileName::Mkdir(dir.GetPath(), 0700, wxPATH_MKDIR_FULL))
+    return 1;
+
+  wxString full = dir.GetPath() + wxFileName::GetPathSeparator() + wxString::FromUTF8(name);
+  {
+    wxFile f;
+    if (!f.Create(full, true, wxS_IRUSR | wxS_IWUSR) || f.Write(data, len) != len)
+      return 1;
+  }
+
+  // keep only the newest FUJI_MEDIA_KEEP images
+  wxArrayString files;
+  wxDir::GetAllFiles(dir.GetPath(), &files, _T("*.dc42"), wxDIR_FILES);
+  while ((int)files.GetCount() > FUJI_MEDIA_KEEP)
+  {
+    size_t oldest = 0;
+    for (size_t i = 1; i < files.GetCount(); i++)
+      if (wxFileName(files[i]).GetModificationTime() < wxFileName(files[oldest]).GetModificationTime())
+        oldest = i;
+    if (files[oldest] != full)
+      wxRemoveFile(files[oldest]);
+    files.RemoveAt(oldest);
+  }
+
+  my_lisaframe->insert_floppy_anim(full, fuji_media_upper());
+  return fujinet_host_floppy_present() ? 0 : 1;
+}
+
+// Same as clicking the drive: the eject interrupt goes to the Lisa OS, which unclamps the disk.
+extern "C" int fujinet_host_floppy_eject(void)
+{
+  if (!my_lisaframe || my_lisaframe->running == emulation_off || !fujinet_host_floppy_present())
+    return 1;
+  floppy_eject_button_pressed(fuji_media_upper() ? 1 : 0);
+  return 0;
 }

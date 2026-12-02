@@ -17,6 +17,9 @@
 #include <vars.h>
 #include <z8530_structs.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "fujibus.h"
 
 #define FUJINET_PORTS 2
@@ -38,10 +41,41 @@ static int fj_http_start(void *ctx, const char *method, const char *url, const u
 
 static void fj_log(void *ctx, const char *msg)
 {
+  static int trace = -1; // LISAEM_FUJINET_TRACE=1: print every FujiNet packet and decision to stderr
+  if (trace < 0)
+  {
+    const char *e = getenv("LISAEM_FUJINET_TRACE");
+    trace = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+  }
+  if (trace)
+    fprintf(stderr, "FujiNet[%d]: %s\n", (int)(intptr_t)ctx, msg);
   DEBUG_LOG(0, "FujiNet[%d]: %s", (int)(intptr_t)ctx, msg);
 }
 
-static const fujibus_host_t fj_host = {fj_http_start, fj_log};
+// M: (media) device: the floppy drive lives on the wx (C++) side
+extern int fujinet_host_floppy_present(void);
+extern int fujinet_host_floppy_insert(const uint8_t *data, size_t len, const char *name);
+extern int fujinet_host_floppy_eject(void);
+
+static int fj_disk_present(void *ctx)
+{
+  (void)ctx;
+  return fujinet_host_floppy_present();
+}
+
+static int fj_disk_insert(void *ctx, const uint8_t *data, size_t len, const char *name)
+{
+  (void)ctx;
+  return fujinet_host_floppy_insert(data, len, name);
+}
+
+static int fj_disk_eject(void *ctx)
+{
+  (void)ctx;
+  return fujinet_host_floppy_eject();
+}
+
+static const fujibus_host_t fj_host = {fj_http_start, fj_log, fj_disk_present, fj_disk_insert, fj_disk_eject};
 
 void init_fujinet_serial_port(int port)
 {
